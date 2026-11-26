@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Data & outputs (N2/N7: raw data is never committed or redistributed)
+data/**
+!data/**/
+!data/**/.gitkeep
+artifacts/**
+!artifacts/.gitkeep
+logs/**
+!logs/.gitkeep
+reports/figures/**
+!reports/figures/.gitkeep
+# reports/results.csv IS committed: it backs the README (N8)
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Env / secrets
+.env
+*.local.*
+.claude/settings.local.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/

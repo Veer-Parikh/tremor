@@ -1,0 +1,58 @@
+# Single source of truth for every run (N2). Validated by tremor.core.config.TremorConfig.
+# Changing a value here that affects results => add an entry to memory/changelog/ and,
+# if it reverses a fixed decision, write an ADR in docs/decisions/.
+
+project:
+  name: tremor
+  seed: 42
+
+paths:
+  data_raw: data/raw            # never edited after download
+  data_interim: data/interim
+  data_processed: data/processed
+  artifacts: artifacts          # models, fold predictions, caches
+  reports: reports              # results.csv + figures/
+  logs: logs
+
+data:
+  exchanges: [BSE]              # NSE is a stretch goal (ADR-0007)
+  start_date: "2022-01-01"      # OPEN DECISION D1: >= 3 full years (docs/decisions/open-decisions.md)
+  end_date: "2025-10-31"
+  universe: liquid_subset       # OPEN DECISION D2
+  price_source: yfinance        # bhavcopy used for validation only (D6)
+  request_delay_seconds: 1.5    # N3/N7: polite collectors
+  max_retries: 3
+
+market:
+  timezone: Asia/Kolkata
+  close_time: "15:30"           # announcements strictly after this -> next trading day (ADR-0004)
+  benchmark: NIFTY500           # switchable (ADR-0003)
+
+labels:
+  horizons_days: [1, 5]
+  threshold: null               # set in Phase 2 from the return distribution (D4)
+  threshold_mode: fixed         # fixed | vol_scaled (ablation)
+
+validation:
+  scheme: expanding_walk_forward
+  n_folds: 5
+  min_train_days: 365
+  purge_days: 5                 # must be >= longest label horizon (enforced by config validator)
+  embargo_days: 5
+
+features:
+  text:
+    tfidf_max_features: 20000
+    embedding_model: sentence-transformers/all-MiniLM-L6-v2
+
+backtest:
+  probability_cutoff: 0.6
+  holding_period_days: 5
+  cost_bps_per_side: 15         # costs are always on (component contract)
+
+logging:
+  level: INFO                   # overridden by TREMOR_LOG_LEVEL
+  format: console               # console | json; overridden by TREMOR_LOG_FORMAT
+  file: logs/tremor.log         # always JSON lines, rotated
+  rotate_mb: 10
+  backups: 5

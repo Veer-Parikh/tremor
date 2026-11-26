@@ -1,0 +1,97 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tremor"
+version = "0.1.0"
+description = "Calibrated probability that a BSE/NSE corporate announcement triggers an abnormal stock move within 1 and 5 trading days."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = { text = "Non-commercial; see README" }
+dependencies = [
+  "pydantic>=2.7",
+  "pyyaml>=6.0",
+  "typer>=0.12",
+  "pandas>=2.2",
+  "pyarrow>=16.0",
+  "duckdb>=1.0",
+  "numpy>=1.26",
+  "requests>=2.32",
+  "tenacity>=8.3",
+]
+
+[project.optional-dependencies]
+# Pulled in phase by phase. Install with: pip install -e ".[ingest,ml,app,dev]"
+ingest = ["pdfplumber>=0.11", "yfinance>=0.2.40", "beautifulsoup4>=4.12"]
+ml = [
+  "scikit-learn>=1.5",
+  "xgboost>=2.0",
+  "lightgbm>=4.3",
+  "shap>=0.45",
+  "matplotlib>=3.9",
+]
+# Phase 4 only. Heavy (torch). In Docker, CPU torch is installed first (INSTALL_EMBEDDINGS=true).
+embeddings = ["sentence-transformers>=3.0"]
+app = ["streamlit>=1.36", "plotly>=5.22"]
+dev = [
+  "pytest>=8.2",
+  "pytest-cov>=5.0",
+  "ruff>=0.5",
+  "mypy>=1.10",
+  "pre-commit>=3.7",
+  "types-PyYAML",
+  "types-requests",
+  "ipykernel>=6.29",
+  "nbstripout>=0.7",
+]
+
+[project.scripts]
+tremor = "tremor.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tremor"]
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "app"]
+extend-exclude = ["notebooks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "PTH", "RUF", "ANN", "T20"]
+ignore = [
+  "ANN401",
+  "E501",   # line length is enforced by `ruff format`; long docstring/contract lines are allowed
+  "N803",   # `X` for feature matrices is ML convention
+  "N806",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["ANN", "T20"]
+"app/**" = ["ANN"]
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.11"
+strict = true
+mypy_path = "src"
+plugins = ["pydantic.mypy"]
+ignore_missing_imports = true
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+  "slow: long-running tests (excluded from pre-commit)",
+  "leakage: look-ahead / leakage guards (requirement N1)",
+  "integration: end-to-end pipeline on fixtures",
+  "network: touches the internet (never run in CI)",
+]
+filterwarnings = ["error::DeprecationWarning:tremor.*"]
+
+[tool.coverage.run]
+source = ["tremor"]
+branch = true

@@ -1,0 +1,10 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    { "name": "tremor data", "type": "debugpy", "request": "launch", "module": "tremor.cli", "args": ["data"], "cwd": "${workspaceFolder}", "justMyCode": true },
+    { "name": "tremor train", "type": "debugpy", "request": "launch", "module": "tremor.cli", "args": ["train"], "cwd": "${workspaceFolder}", "justMyCode": true },
+    { "name": "tremor eval", "type": "debugpy", "request": "launch", "module": "tremor.cli", "args": ["eval"], "cwd": "${workspaceFolder}", "justMyCode": true },
+    { "name": "streamlit app", "type": "debugpy", "request": "launch", "module": "streamlit", "args": ["run", "app/streamlit_app.py"], "cwd": "${workspaceFolder}" },
+    { "name": "pytest: current file", "type": "debugpy", "request": "launch", "module": "pytest", "args": ["${file}", "-v"], "cwd": "${workspaceFolder}" }
+  ]
+}

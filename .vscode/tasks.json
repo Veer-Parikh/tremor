@@ -1,0 +1,12 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "tremor: test-fast", "type": "shell", "command": "powershell -NoProfile -ExecutionPolicy Bypass -File infra/scripts/tremor.ps1 test-fast", "group": { "kind": "test", "isDefault": true } },
+    { "label": "tremor: check", "type": "shell", "command": "powershell -NoProfile -ExecutionPolicy Bypass -File infra/scripts/tremor.ps1 check", "group": "test" },
+    { "label": "tremor: data", "type": "shell", "command": "powershell -NoProfile -ExecutionPolicy Bypass -File infra/scripts/tremor.ps1 data" },
+    { "label": "tremor: train", "type": "shell", "command": "powershell -NoProfile -ExecutionPolicy Bypass -File infra/scripts/tremor.ps1 train" },
+    { "label": "tremor: eval", "type": "shell", "command": "powershell -NoProfile -ExecutionPolicy Bypass -File infra/scripts/tremor.ps1 eval" },
+    { "label": "tremor: docker-build", "type": "shell", "command": "powershell -NoProfile -ExecutionPolicy Bypass -File infra/scripts/tremor.ps1 docker-build" },
+    { "label": "tremor: docker-test", "type": "shell", "command": "powershell -NoProfile -ExecutionPolicy Bypass -File infra/scripts/tremor.ps1 docker-test" }
+  ]
+}

@@ -1,0 +1,67 @@
+# Tremor services. Run from the repo root:
+#   docker compose -f infra/docker/compose.yaml --env-file .env <cmd>
+# or use the wrappers: `make docker-*` / `infra/scripts/tremor.ps1 docker-*`.
+#
+# Data, artifacts, reports and logs are bind-mounted so outputs survive containers
+# and are identical to a local (non-Docker) run.
+
+name: tremor
+
+x-common: &common
+  env_file:
+    - path: ../../.env
+      required: false
+  environment:
+    TREMOR_CONFIG: ${TREMOR_CONFIG:-config/config.yaml}
+    TREMOR_LOG_LEVEL: ${TREMOR_LOG_LEVEL:-INFO}
+    TREMOR_LOG_FORMAT: json
+  volumes:
+    - ../../config:/workspace/config:ro
+    - ../../data:/workspace/data
+    - ../../artifacts:/workspace/artifacts
+    - ../../reports:/workspace/reports
+    - ../../logs:/workspace/logs
+    - hf-cache:/home/tremor/.cache   # sentence-transformer weights (N5: cache heavy steps)
+
+services:
+  pipeline:
+    <<: *common
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile
+      target: runtime
+    image: tremor/pipeline:dev
+    profiles: ["pipeline"]
+
+  app:
+    <<: *common
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile
+      target: app
+    image: tremor/app:dev
+    ports:
+      - "${STREAMLIT_PORT:-8501}:8501"
+    volumes:
+      - ../../config:/workspace/config:ro
+      - ../../artifacts:/workspace/artifacts:ro   # dashboard is read-only
+      - ../../reports:/workspace/reports:ro
+      - ../../app:/workspace/app:ro
+      - ../../logs:/workspace/logs
+
+  dev:
+    <<: *common
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile
+      target: dev
+    image: tremor/dev:dev
+    profiles: ["dev"]
+    volumes:
+      - ../..:/workspace            # live source for tests and editing
+      - hf-cache:/home/tremor/.cache
+    environment:
+      TREMOR_LOG_FORMAT: console
+
+volumes:
+  hf-cache:

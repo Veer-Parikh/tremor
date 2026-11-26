@@ -1,0 +1,15 @@
+{
+  "recommendations": [
+    "ms-python.python",
+    "ms-python.vscode-pylance",
+    "ms-toolsai.jupyter",
+    "charliermarsh.ruff",
+    "ms-python.mypy-type-checker",
+    "dvirtz.parquet-viewer",
+    "mechatroner.rainbow-csv",
+    "eamodio.gitlens",
+    "ms-vscode.makefile-tools",
+    "ms-azuretools.vscode-docker",
+    "editorconfig.editorconfig"
+  ]
+}
