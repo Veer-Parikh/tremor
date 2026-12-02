@@ -1,0 +1,21 @@
+{
+  "datasets": [
+    {
+      "metric": "Price",
+      "label": "Price on NSE",
+      "values": [
+        ["2026-11-27", "250.00"],
+        ["2026-11-30", "252.50"]
+      ],
+      "meta": {"is_weekly": false}
+    },
+    {
+      "metric": "Volume",
+      "label": "Volume",
+      "values": [
+        ["2026-11-27", 100000, {"delivery": null}],
+        ["2026-11-30", 120000, {"delivery": null}]
+      ]
+    }
+  ]
+}

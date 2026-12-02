@@ -1,0 +1,167 @@
+project:
+  name: tremor
+  seed: 42
+paths:
+  data_raw: data/raw
+  data_interim: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\interim
+  data_processed: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\processed
+  bse_downloads: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\bse_downloads
+  announcement_state: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\announcements.json
+  artifacts: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\artifacts
+  reports: reports
+  logs: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\logs
+data:
+  exchanges: [BSE]
+  start_date: '2026-11-24'
+  end_date: '2026-11-30'
+  include_weekends: true
+  universe: announcements
+  price_source: yfinance
+  request_delay_seconds: 1.5
+  max_retries: 3
+  retry_initial_wait_seconds: 1.0
+  retry_max_wait_seconds: 30.0
+  retry_jitter_seconds: 1.0
+  request_timeout_seconds: 30.0
+  batch_size: 100
+  backfill_order: oldest_first
+market:
+  timezone: Asia/Kolkata
+  close_time: '15:30'
+  benchmark: ^NSEI
+  benchmarks: [^BSESN, ^CRSLDX]
+  benchmark_probe_ticker: ^CRSLDX
+  bse_comparison_index: SENSEX
+master:
+  group: A
+  statuses: [active, suspended, delisted]
+  segment: Equity
+  nse_equity_list_url: https://archives.nseindia.com/content/equities/EQUITY_L.csv
+  user_agent: Tremor non-commercial research collector/0.1
+  symbol_fallback_min_name_similarity: 0.85
+universe:
+  groups: [A, B]
+  exclude_groups: [T, Z]
+  require_nse_listing: true
+  min_median_turnover: null
+pdf:
+  archive_first_older_than_days: 30
+  keep_pdfs: false
+  keep_sample_n: 50
+  max_pages: 15
+  max_bytes: 20000000
+  include_categories:
+    - Company Update
+    - AGM/EGM
+    - Insider Trading / SAST
+    - Others
+    - Board Meeting
+    - Corp Action
+    - Corp. Action
+    - Result
+    - Results
+    - Financial Results
+    - Integrated Filing - Financial
+    - New Listing
+  exclude_categories:
+    - Analyst / Investor Meet
+    - Newspaper Publication
+    - Allotment of ESOP / ESPS
+    - Closure of Trading Window
+    - Reg. 39 (3) - Details of Loss of Certificate / Duplicate Certificate
+    - Reg. 57 (1) - Certificate of interest payment/Principal in case of NCD
+  tier1a_categories:
+    - Award of Order / Receipt of Order
+    - Acquisition
+    - Scheme of Arrangement
+    - Restructuring
+    - Open Offer
+    - Joint Venture
+    - Diversification / Disinvestment
+    - Memorandum of Understanding /Agreements
+    - Buy back
+    - Daily Buy Back of equity shares
+    - Closure of Buy Back
+    - Public Announcement-Buyback of Shares
+    - Clarification
+    - Change in Management
+    - Change in Directorate
+    - Resignation of Director
+    - Resignation of Chief Financial Officer (CFO)
+    - Resignation of Chief Executive Officer (CEO)
+    - Raising of Funds
+    - Qualified Institutional Placement
+    - Issue of Securities
+    - Allotment of Equity Shares
+    - Allotment of Warrants
+    - Conversion of Securities
+    - Open Offer - Updates
+    - Preferential Issue
+    - Resignation of Chairman
+    - Bonds / Right issue
+    - Sub-division / Stock Split
+    - Amalgamation / Merger / Demerger
+    - Post Buyback Public Announcement
+  tier1b_categories:
+    - Result
+    - Results
+    - Financial Results
+    - Integrated Filing - Financial
+    - Investor Presentation
+    - Earnings Call Transcript
+    - Monthly Business Updates
+    - Outcome of Board Meeting
+    - Outcome without intimation
+    - Revision of outcome
+    - Dividend
+    - Record Date
+    - Credit Rating
+    - Interest Rates Updates
+    - Dividend Updates
+  tier2: all_other_in_scope
+  cid_ratio_threshold: 0.05
+  min_alpha_chars: 100
+prices:
+  lookback_days: 400
+  bse_suffix: .BO
+  nse_suffix: .NS
+  overlap_days: 5
+  recent_action_full_refresh_days: 10
+  max_abs_close_return: 0.25
+  indianapi_base_url: https://stock.indianapi.in
+  indianapi_filter: price
+  crosscheck_tolerance_percent: 1.0
+  indianapi_probe_tickers:
+    large_cap: RELIANCE
+    small_cap: KESORAMIND
+    recent_split: INTERARCH
+schedule:
+  interval_minutes: 15
+  weekdays: [mon, tue, wed, thu, fri]
+  window_start: '09:00'
+  window_end: '19:00'
+  catchup_time: '21:00'
+labels:
+  horizons_days: [1, 5]
+  threshold: null
+  threshold_mode: fixed
+validation:
+  scheme: expanding_walk_forward
+  n_folds: 5
+  min_train_days: 365
+  purge_days: 5
+  embargo_days: 5
+features:
+  text:
+    tfidf_max_features: 20000
+    embedding_model: sentence-transformers/all-MiniLM-L6-v2
+backtest:
+  probability_cutoff: 0.6
+  holding_period_days: 5
+  cost_bps_per_side: 15
+logging:
+  level: INFO
+  format: console
+  file: logs/tremor.log
+  rotate_mb: 10
+  backups: 5

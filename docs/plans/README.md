@@ -9,7 +9,7 @@ dashboard starts only after Phase 6 passes (ADR-0012).
 | Phase | Plan | Effort | Requirements | Status |
 | --- | --- | --- | --- | --- |
 | 0 | [Setup](phases/phase-0-setup.md) | half a day | F14, N2, N6 | In progress |
-| 1 | [Data gathering](phases/phase-1-data-gathering.md) | Week 1, about 3 days | F1, F2, F3, F4, N3, N4, N7 | Not started |
+| 1 | [Data gathering](phases/phase-1-data-gathering.md) | Week 1, about 3 days | F1, F2, F3, F4, N3, N4, N7 | In progress (Step 8 runner implemented; live canary pending) |
 | 2 | [Clean, align, label, majority baseline](phases/phase-2-clean-align-label.md) | Week 1, about 2 days | F5, F6, F8 (majority) | Not started |
 | 3 | [Walk-forward harness and structured features](phases/phase-3-walkforward-structured.md) | Week 2, about 2 days | F7, F8, F9, N1 | Not started |
 | 4 | [Text features](phases/phase-4-text-features.md) | Week 2, about 1 day | F7, N1, N5 | Not started |

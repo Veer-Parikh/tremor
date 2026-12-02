@@ -1,0 +1,11 @@
+scrip_code, nse_symbol, price_ticker , mapping_method, name_match        , validated, status, no_price_source_reason
+    500547, BPCL      , BPCL.NS      , isin_nse      , 0.8214285714285714, True     , ok    , 
+    500850, INDHOTEL  , INDHOTEL.NS  , isin_nse      , 0.9259259259259259, True     , ok    , 
+    509631, HEGAM     , HEGAM.NS     , isin_nse      , 1.0               , True     , ok    , 
+    512455, LLOYDSME  , LLOYDSME.NS  , isin_nse      , 1.0               , True     , ok    , 
+    523642, PIIND     , PIIND.NS     , isin_nse      , 1.0               , True     , ok    , 
+    531595, CGCL      , CGCL.NS      , isin_nse      , 1.0               , True     , ok    , 
+    532149, BANKINDIA , BANKINDIA.NS , isin_nse      , 1.0               , True     , ok    , 
+    532174, ICICIBANK , ICICIBANK.NS , isin_nse      , 0.8571428571428571, True     , ok    , 
+    535789, SAMMAANCAP, SAMMAANCAP.NS, isin_nse      , 1.0               , True     , ok    , 
+    544283, ACMESOLAR , ACMESOLAR.NS , isin_nse      , 1.0               , True     , ok    , 

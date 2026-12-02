@@ -1,38 +1,124 @@
 # Current state
 
-_Last updated: 2026-11-26 16:30 IST by Claude Opus 5.5_
+_Last updated: 2026-12-02 13:48 IST by Codex_
 
 ## Phase
 
-**Phase 0 — Setup: nearly done.** Plan: [`docs/plans/phases/phase-0-setup.md`](../docs/plans/phases/phase-0-setup.md)
+**Phase 1 — Data gathering: in progress.** The Step 7B fundamentals and offline backfill
+planner are implemented and verified. The phase remains open for the manual exchange
+check, one-month chain, and full-range exit criteria.
+Plan: [`docs/plans/phases/phase-1-data-gathering.md`](../docs/plans/phases/phase-1-data-gathering.md)
 
 ## Done
 
-- Full repo skeleton matching the six-layer architecture (`src/tremor/{core,ingest,prep,features,models,validation,explain,backtest,pipeline}`).
-- Foundation implemented and tested: validated config (`core/config.py`), structured logging with run ids (`core/logging.py`, `core/timing.py`), paths, seeding.
-- CLI `tremor data | train | eval | info` runs end to end as logged no-ops.
-- Implemented early because tests need them: `MajorityClass`, `brier_score`, `apply_round_trip_cost`.
-- Tests: 17 passing, 18 phase placeholders skipped (they encode each phase's acceptance checks).
-- ruff clean, mypy strict clean (verified locally on Python 3.12 in a throwaway venv).
-- Docker: multi-stage Dockerfile + compose (`pipeline`, `app`, `dev`), Makefile + `tremor.ps1` twins, CI workflow.
-- Docs: agent rules (`AGENTS.md`), architecture, data contracts, requirements traceability, 12 ADRs, open decisions, roadmap + 9 phase plans, guides, audits, runbooks.
+- Added raw I/O helpers, typed config, BSE client wrapper, one-day response probe, and resumable
+  announcement backfill/incremental collection with schedule.
+- Mapped announcement fields only from the saved real sample; `DT_TM` is news time and `DissemDT`
+  is the public dissemination time.
+- Backfill includes weekends, uses full-day IST request bounds, and leaves today's date pending
+  until 21:30. Raw pages remain immutable and normalized announcements are deduplicated.
+- Added dated BSE security snapshots, observed corporate-action normalization, and announcement
+  universe intersection with the latest saved master.
+- Added Yahoo prices with a validated ISIN-derived NSE ticker map, configured daily benchmarks,
+  BSE SENSEX comparison, incremental overlap/split refresh, and non-destructive DQ.
+- The official trading calendar is the 247-date union of BSE SENSEX archive and `^NSEI` dates,
+  excluding the incomplete current session. It retains the 2026-02-01 Budget and 2026-11-08 Muhurat
+  sessions; off-calendar zero-volume stock rows are recorded then removed from clean prices.
+- `^NSEI` is the temporary primary benchmark until `^CRSLDX` covers every official calendar date
+  (ADR-0015). Probe findings are in [`docs/benchmark_probe.md`](../docs/benchmark_probe.md).
+- Step 3 identity/calendar audit:
+  [`docs/audits/2026-12-01-step-3-identity-calendar.md`](../docs/audits/2026-12-01-step-3-identity-calendar.md).
+  All ten selected companies have unique ISIN matches and validated `.NS` tickers; no company lacks
+  a price source. The quality report has 3,453 price rows and 14 flags after excluding zero-volume
+  checks for indices. BSE's `INDUSTRY` remains nullable because observed master values were null.
+- Direct `.BO` probes were empty for all five tested codes with both Yahoo calls; batch parsing was
+  not the cause. HEGAM.NS is the same issuer as BSE 509631 by ISIN and name. The earlier identity
+  and flag-date investigation is documented in the linked Step 3 audit.
+- Added the `PriceProvider` interface, moved Yahoo into its provider module, and added the
+  documented IndianAPI provider, probe, and close cross-check command. Official docs show only
+  `Price` and `Volume` (not complete OHLCV); IndianAPI remains non-default and provisionally
+  cross-check-only. Live probe and comparison are blocked because `INDIANAPI_KEY` is unavailable.
+- Step 3B resolved the HEG 2026-09-07 demerger-related price move, added unresolved suspect-price
+  event-window exclusion and missing-bar DQ behavior, and recorded the 2026-11-30 BANKINDIA gap.
+  Audits: [`hegam_2026-09-07.md`](../docs/audits/hegam_2026-09-07.md) and
+  [`2026-12-01-step-3b-price-data.md`](../docs/audits/2026-12-01-step-3b-price-data.md).
+- Full active BSE master coverage: 5,134 securities, 2,508 unique NSE ISIN matches, 2,626 with no
+  source (51.1492%). The full-master coverage run did not replace the active ticker map.
+- Step 6 added full-group master expansion, configured in-universe announcement filtering, and a
+  serial resumable PDF pipeline with immutable raw storage, AttachHis fallback, attempt manifest,
+  bounded text extraction and offline PDF fixtures. The 2026-11-23–30 in-universe subset contains
+  974 rows / 434 companies / 969 attachments. Historical probes resolved all 18 sampled 2020–2025
+  PDFs through AttachHis after AttachLive 404; `ICICIBANK.NS` daily bars extend to 2002-07-01.
+  The bounded run produced 965 saved PDFs, five no-attachment records, four oversized responses,
+  947 successful text extractions and 18 no-text results. Estimated three-year PDF storage is
+  143.93 GiB at the full observed mean size. Findings and ten examples are in
+  [`docs/audits/2026-12-01-step-6-universe-pdfs.md`](../docs/audits/2026-12-01-step-6-universe-pdfs.md).
+- Step 6B set the universe to A/B with T/Z excluded, retained active-only event filtering, and
+  fetched all 24 package-accepted groups for active/suspended/delisted status. The stored week has
+  2,002 in-universe rows from 1,009 companies; PDF scope retains 1,416 rows from 805 companies and
+  1,401 attachments. The scoped PDF manifest has 1,398 `ok`, 15 no-attachment and three oversized
+  latest statuses; extraction has 1,357 `ok`, 41 `no_text`, and three `too_large`. Fifty sample
+  PDFs remain; three-year estimates are 1.30 GiB for text-only Parquet and 221.61 GiB if all scoped
+  PDFs were retained. Of 70 codes absent from the active master, 60 are suspended, none delisted,
+  and 10 absent from all statuses; none of those 60 has an NSE ISIN match or locally stored Yahoo
+  bars. The 247-date calendar excludes 2026-01-15 and retains both Sunday special sessions.
+  Findings: [`docs/audits/2026-12-01-step-6b-universe-pdfs.md`](../docs/audits/2026-12-01-step-6b-universe-pdfs.md).
+- Step 5 is wired: the CLI exposes master, mapping, announcements, prices, DQ and cross-check
+  commands; `make data` runs the requested ordered pipeline. The bounded 2026-11-24–30 checkpoint
+  produced 705 master rows, 3,109 announcement rows over 65 pages, and 92 price rows for 20
+  companies plus three configured indices. The saved DQ report has zero price flags and zero
+  unresolved suspect-price events; the full calendar remains 247 dates. CI-parity check after the
+  final DQ-window fix: 103 passed, 15 skipped; Ruff and strict mypy passed. GNU Make is unavailable
+  on this host, so the equivalent bounded CLI pipeline was run.
+- D2 and D6 are accepted in ADR-0013 and ADR-0014. D3 and D5 are settled by ADR-0015 and ADR-0007.
+- Step 6C added PDF priority tiers (CLI defaults to tier 1). The March 2023 survivorship
+  check found 218 of 3,483 announcement rows excluded by active-master absence, versus
+  148 of 3,109 in the stored November 2026 sample. The complete comparison is in
+  [known limits](../docs/known_limits.md#historical-survivorship-checkpoint), and projections
+  are in the [PDF scope document](../docs/pdf_scope.md#full-range-projection).
+- Step 6D bounded announcement backfills by config end, added the explicit end override
+  and start-of-run date logging, and set PDF archive-first routing for filings older than
+  30 days. The five-day results sample had 3,514 in-universe rows and 1,654 tier 1
+  attachments. The [audit](../docs/audits/2026-12-02-step-6d-backfill-readiness.md) records
+  the original projections and the isolated March 24 state repair.
+- The corrected historical config ends 2026-11-30, with a 400-day price lookback and
+  PDF tiers 1a, 1b and 2. See [corrected projections](../docs/audits/2026-12-02-config-correction.md).
+- Step 7B implemented the approved NSE XBRL shares source, strictly prior filing
+  availability, price-basis market cap, current NSE sector snapshots, and read-only
+  fundamentals DQ. The ten-company check used official prior-session closes.
+  Current NSE sector coverage is 1,008 of 1,009, with only BALKRISHNA unclassified.
+  The [Step 7B audit](../docs/audits/2026-12-02-step-7b-market-cap-and-backfill-plan.md) records
+  the bounded verification and offline backfill plan. No full historical backfill ran.
+- Latest complete test run: 128 passed, 15 skipped; Ruff, formatting, strict mypy and
+  `git diff --check` passed.
 
-## Next steps (in order)
+## Next steps
 
-1. Start Docker Desktop, then `.\infra\scripts\tremor.ps1 docker-build` and `docker-test` — **images have not been built yet** (daemon was not running).
-2. Install Python 3.11 and run `.\infra\scripts\bootstrap.ps1` (project targets 3.11; machine currently has 3.12).
-3. `git init`, first commit, `pre-commit install`.
-4. Settle open decisions D1, D2, D5, D6 ([`docs/decisions/open-decisions.md`](../docs/decisions/open-decisions.md)) → ADRs.
-5. Begin Phase 1: un-skip `tests/unit/test_data.py::test_announcement_schema_and_unique_ids`, implement `ingest/announcements.py` on one month of BSE data.
+1. Hand-check 20 announcements against BSE and record the audit.
+2. Run the required one-month chain, then complete Phase 1 exit criteria.
+3. Resume pending Phase 0 host setup: Docker checks and Python 3.11 environment.
+4. Await the IndianAPI decision after an authenticated probe and price comparison can be run with
+   `INDIANAPI_KEY` configured; do not change the default provider meanwhile.
+
+The historical run remains on hold. The [backfill runbook](../docs/runbooks/backfill.md)
+documents planning and recovery. The shares table contains the bounded ten-company sample.
 
 ## Blockers
 
-- None in code. Docker image build and Python 3.11 venv pending on the host (see steps 1–2).
+- No Step 3 implementation blocker. The live announcement backfill still has a pending 2026-12-01
+  day because BSE's `ROWCNT` changed during pagination; it will be retried on a later run.
+- IndianAPI live validation is blocked until a valid key is provided in ignored `.env`; current
+  provider assessment relies on official documentation, not observed historical responses.
+- BSE returned null `INDUSTRY` values in the observed master snapshot; no values are inferred.
+- Docker image checks and Python 3.11 venv setup remain pending on the host.
+- Full-master mapping found 2,626 securities without a validated price source; no prices have been
+  downloaded for these securities.
 
 ## Open decisions
 
-D1 date range · D2 universe · D4 threshold (Phase 2) · D6 price source. D3, D5 proposed via ADR-0003/0007.
+D4 label threshold. D1 is decided in ADR-0019. D2, D3, D5 and D6 are decided in ADR-0013,
+ADR-0015, ADR-0007 and ADR-0014 respectively.
 
 ## Key numbers
 
-None yet. First numbers arrive with the Phase 2 majority baseline.
+No model results yet. Phase 2 baseline metrics must be generated in `reports/results.csv`.

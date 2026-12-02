@@ -11,7 +11,7 @@ Update the Status column when a phase closes.
 | F1 | Collect announcements (timestamp, category, headline, PDF link) from BSE; NSE optional | 1 | `ingest/announcements.py` | `tests/unit/test_data.py::test_announcement_schema_and_unique_ids` | Not started |
 | F2 | Download PDFs and extract text, headline fallback | 1 | `ingest/pdfs.py` | schema + parse-status tests (Phase 1) | Not started |
 | F3 | Daily OHLCV for stocks + benchmark, raw and adjusted | 1 | `ingest/prices.py` | `test_no_negative_prices_and_known_split_adjusted` | Not started |
-| F4 | Company master: codes, sector, shares outstanding by date | 1 | `ingest/master.py` | master point-in-time tests (Phase 1) | Not started |
+| F4 | Company master: codes, sector, shares outstanding by date | 1 | `ingest/master.py`, `ingest/fundamentals.py`, `prep/market_cap.py` | `tests/unit/test_fundamentals.py` and Step 7B audit | Implemented, historical coverage pending |
 | F5 | Dedupe, remove bad rows, map to first tradable day | 2 | `prep/clean.py`, `prep/align.py` | `test_first_tradable_day` (table-driven) | Not started |
 | F6 | 1d/5d abnormal returns, labels, class balance | 2 | `prep/labels.py` | `test_abnormal_return_three_hand_computed_events` | Not started |
 | F7 | Point-in-time structured features, then text features | 3, 4 | `features/*` | `tests/leakage/*` | Not started |
@@ -30,7 +30,7 @@ Update the Status column when a phase closes.
 | N1 | No look-ahead | Point-in-time features, walk-forward, purge ≥ horizon enforced by config | `make test-leakage` incl. canary |
 | N2 | Reproducible | Config-driven, `set_global_seed`, raw never edited, run ids | Same command twice → identical output hashes (Phase 8) |
 | N3 | Idempotent collectors | Cache + resume in `ingest/*` | `test_collector_rerun_fetches_nothing_new` |
-| N4 | Point-in-time data | `company_master.valid_from/valid_to` | master tests (Phase 1) |
+| N4 | Point-in-time data | Filing `quarter_end` and `known_on`, prior-session price basis, sector snapshot date and source | `tests/unit/test_fundamentals.py` and [Step 7B audit](../audits/2026-12-02-step-7b-market-cap-and-backfill-plan.md) |
 | N5 | Laptop scale | DuckDB + Parquet; cached embeddings; CPU only | Full pipeline runtime logged by `log_stage` |
 | N6 | Code quality | Type hints, ruff, mypy strict, pytest, pre-commit, CI | `make check` |
 | N7 | Licensing & compliance | Polite collectors, identifiable UA, raw data gitignored and not baked into images | README note; `.gitignore`, `.dockerignore` |

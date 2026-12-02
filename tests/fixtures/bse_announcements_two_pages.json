@@ -1,0 +1,58 @@
+{
+  "pages": [
+    {
+      "Table": [
+        {
+          "NEWSID": "fixture-ann-1",
+          "SCRIP_CD": 111111,
+          "SLONGNAME": "Fixture One Ltd",
+          "CATEGORYNAME": "Company Update",
+          "SUBCATNAME": "General",
+          "HEADLINE": "Fixture first filing",
+          "DT_TM": "2026-11-27T09:00:00.000",
+          "DissemDT": "2026-11-27T09:05:00.000",
+          "ATTACHMENTNAME": "fixture-one.pdf"
+        },
+        {
+          "NEWSID": "fixture-ann-2",
+          "SCRIP_CD": 222222,
+          "SLONGNAME": "Fixture Two Ltd",
+          "CATEGORYNAME": "Company Update",
+          "SUBCATNAME": "General",
+          "HEADLINE": "Fixture second filing",
+          "DT_TM": "2026-11-27T09:10:00.000",
+          "DissemDT": "2026-11-27T09:11:00.000",
+          "ATTACHMENTNAME": null
+        }
+      ],
+      "Table1": [{"ROWCNT": 4}]
+    },
+    {
+      "Table": [
+        {
+          "NEWSID": "fixture-ann-1",
+          "SCRIP_CD": 111111,
+          "SLONGNAME": "Fixture One Ltd",
+          "CATEGORYNAME": "Company Update",
+          "SUBCATNAME": "General",
+          "HEADLINE": "Fixture first filing",
+          "DT_TM": "2026-11-27T09:00:00.000",
+          "DissemDT": "2026-11-27T09:04:00.000",
+          "ATTACHMENTNAME": "fixture-one.pdf"
+        },
+        {
+          "NEWSID": "fixture-ann-3",
+          "SCRIP_CD": 333333,
+          "SLONGNAME": "Fixture Three Ltd",
+          "CATEGORYNAME": "Company Update",
+          "SUBCATNAME": "General",
+          "HEADLINE": "Fixture third filing",
+          "DT_TM": "2026-11-27T09:20:00.000",
+          "DissemDT": "2026-11-27T09:22:00.000",
+          "ATTACHMENTNAME": "fixture-three.pdf"
+        }
+      ],
+      "Table1": [{"ROWCNT": 4}]
+    }
+  ]
+}

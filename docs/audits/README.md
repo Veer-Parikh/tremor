@@ -18,6 +18,20 @@ File name: `YYYY-MM-DD-<topic>.md`, from [`0000-audit-template.md`](0000-audit-t
 
 ## Index
 
+- [Step 7B market cap and backfill readiness](2026-12-02-step-7b-market-cap-and-backfill-plan.md)
+
+- [Historical config correction and split-tier projection](2026-12-02-config-correction.md)
+- [Step 7 point-in-time shares and sector probe](../marketcap_sector_probe.md)
+
+- [Step 6D backfill readiness](2026-12-02-step-6d-backfill-readiness.md)
+
+- [Step 6C PDF tiers and historical survivorship](2026-12-02-step-6c-pdf-tiers-survivorship.md)
+
 | Date | Topic | Outcome |
 | --- | --- | --- |
 | 2026-11-26 | [Scaffold](2026-11-26-scaffold.md) | Phase 0 skeleton verified |
+| 2026-12-01 | [Step 3 identity and calendar](2026-12-01-step-3-identity-calendar.md) | Pass with follow-ups; calendar unchanged |
+| 2026-12-01 | [HEG 2026-09-07 move](hegam_2026-09-07.md) | Corporate-action-related ex-date repricing; Yahoo close matches BSE traded close |
+| 2026-12-01 | [Step 3B price data](2026-12-01-step-3b-price-data.md) | 247-date official calendar, price gaps recorded, BSE cross-check complete |
+| 2026-12-01 | [Step 6 universe and PDFs](2026-12-01-step-6-universe-pdfs.md) | Active-group coverage, in-universe PDF checkpoint, and historical source probes |
+| 2026-12-01 | [Step 6B universe and PDFs](2026-12-01-step-6b-universe-pdfs.md) | A/B category scope, all-status survivorship, PDF/text quality, and label-window safeguards |

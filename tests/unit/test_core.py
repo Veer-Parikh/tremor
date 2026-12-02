@@ -22,8 +22,18 @@ CONFIG_FILE = Path(__file__).resolve().parents[2] / "config" / "config.yaml"
 def test_default_config_loads() -> None:
     cfg = load_config(CONFIG_FILE)
     assert cfg.market.close_time == "15:30"
+    assert cfg.market.benchmark == "^NSEI"
+    assert cfg.market.benchmarks == ["^BSESN", "^CRSLDX"]
     assert cfg.labels.horizons_days == [1, 5]
     assert cfg.backtest.cost_bps_per_side > 0
+    assert cfg.data.batch_size > 0
+    assert cfg.universe.groups == ["A", "B"]
+    assert cfg.universe.exclude_groups == ["T", "Z"]
+    assert cfg.universe.require_nse_listing
+    assert cfg.universe.min_median_turnover is None
+    assert cfg.pdf.max_pages == 15
+    assert not cfg.pdf.keep_pdfs
+    assert cfg.pdf.keep_sample_n == 50
 
 
 def test_unknown_key_is_rejected(tmp_path: Path) -> None:
@@ -71,6 +81,8 @@ def test_seed_is_deterministic() -> None:
 def test_paths(cfg) -> None:  # type: ignore[no-untyped-def]
     ensure_dirs(cfg)
     assert Path(cfg.paths.data_raw).is_dir()
+    assert Path(cfg.paths.announcement_state).parent.is_dir()
+    assert not Path(cfg.paths.announcement_state).is_dir()
     assert table_path(cfg, "processed", "events").name == "events.parquet"
     with pytest.raises(ValueError):
         table_path(cfg, "bogus", "x")  # type: ignore[arg-type]

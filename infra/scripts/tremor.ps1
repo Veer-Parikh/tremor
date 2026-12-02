@@ -22,10 +22,19 @@ function Invoke-Checked([string]$exe, [string[]]$argv) {
 
 $targets = [ordered]@{
     "install"      = { Invoke-Checked python @("-m", "pip", "install", "-e", ".[ingest,ml,app,dev]"); Invoke-Checked pre-commit @("install") }
-    "data"         = { Invoke-Checked tremor @("data") }
+    "data"         = { Invoke-Checked python @("-m", "tremor.cli", "data") }
+    "backfill"     = {
+        Invoke-Checked python @("-m", "tremor.cli", "ingest", "master")
+        Invoke-Checked python @("-m", "tremor.cli", "master", "map")
+        Invoke-Checked python @("-m", "tremor.cli", "ingest", "announcements", "--mode", "backfill")
+        Invoke-Checked python @("-m", "tremor.cli", "ingest", "prices", "--mode", "backfill")
+        Invoke-Checked python @("-m", "tremor.cli", "dq", "report")
+    }
+    "dq"           = { Invoke-Checked python @("-m", "tremor.cli", "dq", "report") }
     "train"        = { Invoke-Checked tremor @("train") }
     "eval"         = { Invoke-Checked tremor @("eval") }
     "app"          = { Invoke-Checked streamlit @("run", "app/streamlit_app.py") }
+    "schedule"     = { Invoke-Checked python @("-m", "tremor.ingest.schedule") }
     "test"         = { Invoke-Checked pytest @("--cov", "--cov-report=term-missing") }
     "test-fast"    = { Invoke-Checked pytest @("-m", "not slow and not integration and not network", "-q") }
     "test-leakage" = { Invoke-Checked pytest @("-m", "leakage", "-v") }

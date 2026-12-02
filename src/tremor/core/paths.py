@@ -12,8 +12,18 @@ Zone = Literal["raw", "interim", "processed"]
 
 def ensure_dirs(cfg: TremorConfig) -> None:
     """Create every configured output directory (raw is created, never modified)."""
-    for p in cfg.paths.model_dump().values():
+    directories = (
+        cfg.paths.data_raw,
+        cfg.paths.data_interim,
+        cfg.paths.data_processed,
+        cfg.paths.bse_downloads,
+        cfg.paths.artifacts,
+        cfg.paths.reports,
+        cfg.paths.logs,
+    )
+    for p in directories:
         Path(p).mkdir(parents=True, exist_ok=True)
+    Path(cfg.paths.announcement_state).parent.mkdir(parents=True, exist_ok=True)
     (Path(cfg.paths.reports) / "figures").mkdir(parents=True, exist_ok=True)
 
 

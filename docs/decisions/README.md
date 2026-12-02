@@ -28,3 +28,12 @@ Unresolved questions live in [`open-decisions.md`](open-decisions.md) until they
 | [0010](0010-agent-agnostic-docs-memory.md) | Agent-agnostic instructions, docs and memory | Accepted | 2026-11-26 |
 | [0011](0011-observability-logging.md) | Structured logging with run ids | Accepted | 2026-11-26 |
 | [0012](0012-dashboard-read-only-last.md) | Read-only Streamlit dashboard, built after evaluation | Accepted | 2026-11-26 |
+| [0013](0013-announcement-derived-universe.md) | Derive the collection universe from announcements and the BSE master | Accepted | 2026-12-01 |
+| [0014](0014-yfinance-price-source.md) | Use Yahoo Finance for daily prices with BSE-first ticker mapping | Accepted | 2026-12-01 |
+| [0015](0015-nifty50-until-nifty500-complete.md) | Use Nifty 50 until Nifty 500 covers the official calendar | Accepted | 2026-12-01 |
+| [0016](0016-price-event-label-exclusion.md) | Exclude action-related and unresolved suspect-price windows from labels | Accepted | 2026-12-01 |
+| [0017](0017-pdf-priority-tiers.md) | Prioritize PDF collection by exchange filing labels | Accepted | 2026-12-02 |
+| [0018](0018-pdf-archive-first.md) | Prefer the BSE archive for older PDFs | Accepted | 2026-12-02 |
+| [0019](0019-backfill-window-lookback-and-split-pdf-tiers.md) | Correct the historical window and split the PDF priority tier | Accepted | 2026-12-02 |
+| [0020](0020-known-on-shares-and-nse-sector.md) | Store filing availability and one NSE sector taxonomy | Accepted | 2026-12-02 |
+| [0021](0021-backfill-runner-coordination.md) | Coordinate historical stages by host and checkpoint | Accepted | 2026-12-02 |

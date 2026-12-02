@@ -18,12 +18,20 @@ dependencies = [
   "duckdb>=1.0",
   "numpy>=1.26",
   "requests>=2.32",
-  "tenacity>=8.3",
+  "tenacity==9.1.2",
 ]
 
 [project.optional-dependencies]
 # Pulled in phase by phase. Install with: pip install -e ".[ingest,ml,app,dev]"
-ingest = ["pdfplumber>=0.11", "yfinance>=0.2.40", "beautifulsoup4>=4.12"]
+ingest = [
+  "APScheduler==3.11.0",
+  "bse==3.3.4",
+  "pdfplumber>=0.11",
+  "PyMuPDF==1.26.7",
+  "yfinance>=0.2.40",
+  "beautifulsoup4>=4.12",
+  "python-dotenv==1.1.1",
+]
 ml = [
   "scikit-learn>=1.5",
   "xgboost>=2.0",
