@@ -73,7 +73,8 @@ def _quick_cfg(cfg: TremorConfig) -> TremorConfig:
             "retry_jitter_seconds": 0.0,
         }
     )
-    return cfg.model_copy(update={"data": data})
+    policy = cfg.backfill.model_copy(update={"announcement_page_size": 2})
+    return cfg.model_copy(update={"data": data, "backfill": policy})
 
 
 def _pages() -> list[dict[str, Any]]:
@@ -346,3 +347,54 @@ def test_backfill_includes_weekends_when_configured(cfg) -> None:  # type: ignor
         date(2026, 12, 1),
     ]
     assert [item.trading_day for item in summary.days] == requested_days
+
+
+def test_26_page_day_resumes_only_two_failed_pages(cfg: TremorConfig) -> None:
+    local = _quick_cfg(cfg)
+    local = local.model_copy(
+        update={"backfill": local.backfill.model_copy(update={"announcement_page_size": 1})}
+    )
+    sample = _pages()[0]["Table"][0]
+    pages = [
+        {"Table": [dict(sample, NEWSID=f"event-{page}")], "Table1": [{"ROWCNT": 26}]}
+        for page in range(1, 27)
+    ]
+    calls: list[int] = []
+    failures = {12: 1, 25: 1}
+
+    def factory(**_: object) -> FixtureBSE:
+        return FixtureBSE(pages, calls, failures)
+
+    first = run_announcements(local, "backfill", today=TRADING_DAY, client_factory=factory)
+    assert first.days[0].status == "failed"
+    assert calls == list(range(1, 27))
+    calls.clear()
+    second = run_announcements(local, "backfill", today=TRADING_DAY, client_factory=factory)
+    assert second.days[0].status == "completed"
+    assert calls == [12, 25]
+    assert json.loads(local.paths.announcement_state.read_text(encoding="utf-8"))["day_details"][
+        str(TRADING_DAY)
+    ] == {
+        "rowcnt": 26,
+        "pages_expected": 26,
+        "pages_fetched": 26,
+        "rows_stored": 26,
+        "normalized_unique_rows": 26,
+    }
+
+
+def test_day_with_wrong_page_lengths_cannot_complete(cfg: TremorConfig) -> None:
+    local = _quick_cfg(cfg)
+    pages = _pages()
+    pages[0]["Table"] += pages[1]["Table"][:1]
+    pages[1]["Table"] = pages[1]["Table"][1:]
+    result = run_announcements(
+        local,
+        "backfill",
+        today=TRADING_DAY,
+        client_factory=lambda **_: FixtureBSE(pages, [], {}),
+    )
+    assert result.days[0].status == "failed"
+    checkpoint = json.loads(local.paths.announcement_state.read_text(encoding="utf-8"))
+    assert str(TRADING_DAY) not in checkpoint["completed_days"]
+    assert str(TRADING_DAY) in checkpoint["refresh_days"]

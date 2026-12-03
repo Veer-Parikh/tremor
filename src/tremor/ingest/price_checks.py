@@ -252,22 +252,14 @@ def prune_stored_off_calendar_zero_volume_prices(
             continue
         _atomic_parquet(retained, path)
         dropped_frames.append(dropped)
-        for row in dropped.itertuples(index=False):
-            log.warning(
-                "Dropped off-calendar zero-volume stock price row",
-                extra={
-                    "ctx": {
-                        "ticker": str(row.ticker),
-                        "date": _as_date(row.date).isoformat(),
-                        "reason": row.reason,
-                    }
-                },
-            )
-    return (
+    result = (
         pd.concat(dropped_frames, ignore_index=True)
         if dropped_frames
         else pd.DataFrame(columns=DROPPED_PRICE_COLUMNS)
     )
+    for day, count in result.groupby("date").size().items():
+        log.warning("Dropped %s off-calendar zero-volume stock price rows on %s", count, day)
+    return result
 
 
 def record_price_bar_gap(

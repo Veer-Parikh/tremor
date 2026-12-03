@@ -24,11 +24,12 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
-from tenacity import Retrying, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
+from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential_jitter
 
 from tremor.common.io import read_state, write_raw_json, write_state
 from tremor.core.cancellation import check_cancelled
 from tremor.core.config import TremorConfig
+from tremor.core.http_retry import is_transient_http_error, track_request_retries
 from tremor.core.logging import get_logger
 from tremor.ingest.universe import (
     _atomic_parquet,
@@ -243,6 +244,7 @@ class NSECache:
         )
         self.last_request: float | None = None
 
+    @track_request_retries
     def get(self, url: str, destination: Path) -> bytes:
         if destination.is_file():
             envelope = json.loads(destination.read_text(encoding="utf-8"))
@@ -252,7 +254,7 @@ class NSECache:
             return str(body["body"]).encode("utf-8")
         options = self.cfg.data
         retry = Retrying(
-            retry=retry_if_exception_type((requests.ConnectionError, requests.Timeout)),
+            retry=retry_if_exception(is_transient_http_error),
             stop=stop_after_attempt(options.max_retries + 1),
             wait=wait_exponential_jitter(
                 initial=options.retry_initial_wait_seconds,
@@ -298,10 +300,17 @@ def collect_shares(
         "source",
         "filing_id",
         "fetched_at",
+        "status",
+        "url",
+        "unavailable_reason",
     ]
     frame = pd.read_parquet(destination) if destination.exists() else pd.DataFrame(columns=columns)
+    known_dtype = pd.DatetimeTZDtype(unit="us", tz=IST)
     if not frame.empty:
+        frame["known_on"] = pd.to_datetime(frame["known_on"], utc=True).astype(known_dtype)
         frame["fetched_at"] = pd.to_datetime(frame["fetched_at"], utc=True)
+        if "status" not in frame:
+            frame["status"] = "fetched"
     state_path = (
         cfg.paths.artifacts
         / "state"
@@ -309,15 +318,18 @@ def collect_shares(
         / f"{cfg.fundamentals.shares_start_date}_{snapshot}.json"
     )
     state = read_state(state_path)
-    completed = set(state.get("completed", []))
+    completed = set(state.get("completed", [])) if state.get("quarter_schema") == 1 else set()
     failures: dict[str, str] = state.get("failed", {})
+    listing_dates = share_listing_dates(cfg)
     raw = cfg.paths.data_raw / "shares_outstanding" / "nse"
     for code, symbol in companies:
         check_cancelled()
         if code in completed:
             continue
         additions = []
+        prior_error = failures.get(code, "")
         failures.pop(code, None)
+        reasons: dict[date, tuple[str, str]] = {}
         try:
             query = urlencode({"index": "equities", "symbol": symbol})
             listings = json.loads(
@@ -336,15 +348,31 @@ def collect_shares(
                 url = str(row.get("xbrl") or "")
                 parsed = urlparse(url)
                 if parsed.scheme != "https" or parsed.hostname not in ARCHIVE_HOSTS:
+                    reasons[quarter] = (url, "NSE index has no usable XBRL URL")
                     continue
                 if not parsed.path.lower().endswith(".xml"):
+                    reasons[quarter] = (url, "NSE index has no usable XBRL URL")
                     continue
                 key = filing_cache_key(url, known)
                 filing_path = raw / "filings" / code / f"{key}.json"
+                tombstone = filing_path.with_suffix(".unavailable.json")
+                terminal = read_state(tombstone).get("status")
+                if terminal is None and url in prior_error:
+                    terminal = next(
+                        (status for status in (404, 410) if f": {status} " in prior_error), None
+                    )
                 try:
+                    if terminal in (404, 410):
+                        raise requests.HTTPError(response=_terminal_response(terminal))
                     payload = cache.get(url, filing_path)
                     count = parse_share_total(payload)
                 except requests.RequestException as exc:
+                    status = exc.response.status_code if exc.response is not None else None
+                    if status in (404, 410):
+                        if not tombstone.exists():
+                            write_state(tombstone, {"status": status, "url": url})
+                        reasons[quarter] = (url, f"HTTP {status}")
+                        continue
                     failures[code] = f"{type(exc).__name__}: {exc}"
                     continue
                 except (ValueError, ElementTree.ParseError) as exc:
@@ -352,6 +380,7 @@ def collect_shares(
                         "Unsupported NSE share filing",
                         extra={"ctx": {"code": code, "date": str(quarter), "reason": str(exc)}},
                     )
+                    reasons[quarter] = (url, f"Unsupported XBRL: {exc}")
                     continue
                 fetched = datetime.fromisoformat(
                     json.loads(filing_path.read_text(encoding="utf-8"))["fetched_at"]
@@ -368,20 +397,84 @@ def collect_shares(
                         source="nse_xbrl",
                         filing_id=str(row["recordId"]),
                         fetched_at=fetched,
+                        status="fetched",
+                        url=url,
                     )
                 )
+            if code not in failures:
+                expected = expected_share_quarters(cfg, listing_dates.get(symbol), snapshot)
+                fetched_quarters = {row["quarter_end"] for row in additions}
+                for missing in sorted((expected | set(reasons)) - fetched_quarters):
+                    unavailable_url, reason = reasons.get(
+                        missing, ("", "No NSE index entry for quarter")
+                    )
+                    additions.append(
+                        dict(
+                            scrip_code=code,
+                            nse_symbol=symbol,
+                            quarter_end=missing,
+                            known_on=pd.NaT,
+                            known_on_source=None,
+                            shares=None,
+                            shares_source=None,
+                            source="nse_xbrl",
+                            filing_id=f"unavailable:{missing}",
+                            fetched_at=datetime.now(IST),
+                            status="unavailable",
+                            url=unavailable_url,
+                            unavailable_reason=reason,
+                        )
+                    )
         except (requests.RequestException, ValueError, KeyError) as exc:
             failures[code] = f"{type(exc).__name__}: {exc}"
         if additions:
             incoming = pd.DataFrame(additions, columns=columns)
+            incoming["known_on"] = pd.to_datetime(incoming["known_on"], utc=True).astype(
+                known_dtype
+            )
             incoming["fetched_at"] = pd.to_datetime(incoming["fetched_at"], utc=True)
             frame = incoming if frame.empty else pd.concat([frame, incoming], ignore_index=True)
             frame = frame.drop_duplicates(["scrip_code", "quarter_end", "known_on", "filing_id"])
             _atomic_parquet(frame, destination)
         if code not in failures:
             completed.add(code)
-        write_state(state_path, {"completed": sorted(completed), "failed": failures})
+        write_state(
+            state_path, {"completed": sorted(completed), "failed": failures, "quarter_schema": 1}
+        )
     return frame
+
+
+def _terminal_response(status: int) -> requests.Response:
+    response = requests.Response()
+    response.status_code = status
+    return response
+
+
+def share_listing_dates(cfg: TremorConfig) -> dict[str, date]:
+    files = sorted((cfg.paths.data_raw / "master").glob("EQUITY_L_*.csv"))
+    if not files:
+        return {}
+    frame = pd.read_csv(files[-1], dtype=str)
+    frame.columns = frame.columns.str.strip()
+    if not {"SYMBOL", "DATE OF LISTING"}.issubset(frame.columns):
+        return {}
+    frame["listing_date"] = pd.to_datetime(
+        frame["DATE OF LISTING"], format="%d-%b-%Y", errors="coerce"
+    ).dt.date
+    return {
+        str(symbol): pd.Timestamp(listed).date()
+        for symbol, listed in frame[["SYMBOL", "listing_date"]]
+        .dropna()
+        .itertuples(index=False, name=None)
+    }
+
+
+def expected_share_quarters(cfg: TremorConfig, listed: date | None, snapshot: date) -> set[date]:
+    if listed is None:
+        return set()
+    return set(
+        pd.date_range(max(listed, cfg.fundamentals.shares_start_date), snapshot, freq="QE").date
+    )
 
 
 def collect_sectors(

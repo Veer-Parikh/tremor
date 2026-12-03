@@ -21,12 +21,13 @@ from zoneinfo import ZoneInfo
 from tenacity import (
     RetryCallState,
     Retrying,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential_jitter,
 )
 
 from tremor.core.config import TremorConfig
+from tremor.core.http_retry import is_transient_http_error, track_request_retries
 from tremor.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -172,7 +173,13 @@ class BSEClient:
             "Restarted BSE client session", extra={"ctx": {"restarts": self.session_restarts}}
         )
 
-    def _request(self, operation: Callable[[BSEAPI], _T]) -> _T:
+    @track_request_retries
+    def _request(
+        self,
+        operation: Callable[[BSEAPI], _T],
+        *,
+        announcement_page: tuple[date, int] | None = None,
+    ) -> _T:
         if self._api is None:
             raise RuntimeError("BSEClient must be used inside a with block")
         global _LAST_REQUEST_STARTED
@@ -183,6 +190,9 @@ class BSEClient:
                 global _LAST_REQUEST_STARTED
                 if state.attempt_number > 1:
                     self.retry_count += 1
+                    if announcement_page is not None:
+                        day, page = announcement_page
+                        log.warning("Retrying BSE announcement request for %s page %s", day, page)
                     self._restart_session()
                 now = time.monotonic()
                 if _LAST_REQUEST_STARTED is not None:
@@ -192,7 +202,7 @@ class BSEClient:
                 _LAST_REQUEST_STARTED = time.monotonic()
 
             attempts = Retrying(
-                retry=retry_if_exception_type((TimeoutError, ConnectionError)),
+                retry=retry_if_exception(is_transient_http_error),
                 wait=wait_exponential_jitter(
                     initial=self.retry_initial_wait_seconds,
                     max=self.retry_max_wait_seconds,
@@ -223,7 +233,8 @@ class BSEClient:
                 from_date=request_from,
                 to_date=request_to,
                 segment="equity",
-            )
+            ),
+            announcement_page=(trading_day, page_no),
         )
         log.info(
             "Fetched BSE announcement page",

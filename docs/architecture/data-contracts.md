@@ -29,7 +29,9 @@ the schema test, and add a changelog entry. Breaking changes need an ADR.
 `data/interim/shares_outstanding/part.parquet` contains BSE scrip and NSE symbol, filing
 `quarter_end` (reported effective date, including off-cycle filings), `known_on` (IST),
 `known_on_source`, verified `shares`, `shares_source`, `source`, `filing_id` and
-`fetched_at`. `known_on` uses the latest supplied publication/revision timestamp, or the
+`fetched_at`. `status` is `fetched` or `unavailable`. An unavailable quarter has a
+recorded reason, the filing URL when NSE supplies one, and null shares and `known_on`.
+For fetched records, `known_on` uses the latest supplied publication/revision timestamp, or the
 reported period date plus 21 days when timestamp fields are absent. The collector saves
 the index and versioned XBRL bytes under `data/raw/shares_outstanding/nse/` and resumes
 from a company watermark keyed by snapshot and start date.

@@ -28,6 +28,7 @@ from tenacity import Retrying, retry_if_exception_type, stop_after_attempt, wait
 
 from tremor.common.io import write_raw_json
 from tremor.core.config import TremorConfig
+from tremor.core.http_retry import track_request_retries
 from tremor.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -94,6 +95,7 @@ def _cached_nse_csv(cfg: TremorConfig) -> Path | None:
     return None
 
 
+@track_request_retries
 def download_nse_equity_master(cfg: TremorConfig, *, getter: NSEGetter | None = None) -> Path:
     """Return a cached raw NSE equity list or fetch and immutably save a new response."""
     cached = _cached_nse_csv(cfg)

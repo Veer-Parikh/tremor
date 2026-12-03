@@ -5,13 +5,16 @@ from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
+import pytest
+import requests
 
-from tremor.common.io import write_raw_json
+from tremor.common.io import write_raw_json, write_state
 from tremor.core.config import TremorConfig
 from tremor.ingest.fundamentals import (
     IST,
     NSECache,
     collect_shares,
+    filing_cache_key,
     filing_dates,
     parse_share_total,
     sector_at,
@@ -208,3 +211,83 @@ def test_sector_uses_current_snapshot_when_only_later_label_exists() -> None:
     assert label is not None and label.sector == "Construction"
     assert label.sector_source == "current_snapshot"
     assert label.snapshot_date == date(2026, 12, 2)
+
+
+def test_missing_xbrl_is_terminal_and_saved_once(cfg: TremorConfig) -> None:
+    url = "https://nsearchives.nseindia.in/corporate/xbrl/missing.xml"
+    calls: list[str] = []
+
+    class MissingFiling(NSECache):
+        def get(self, url: str, destination: Path) -> bytes:
+            calls.append(url)
+            if url.endswith(".xml"):
+                response = requests.Response()
+                response.status_code = 404
+                raise requests.HTTPError(response=response)
+            return json.dumps(
+                [{"date": "31-DEC-2021", "recordId": "1", "xbrl": filing_url}]
+            ).encode()
+
+    filing_url = url
+    cache = MissingFiling(cfg)
+    try:
+        companies = [("532980", "GOKUL")]
+        first = collect_shares(cfg, companies, snapshot=date(2026, 12, 2), cache=cache)
+        again = collect_shares(cfg, companies, snapshot=date(2026, 12, 2), cache=cache)
+    finally:
+        cache.session.close()
+    assert calls.count(url) == 1
+    assert first[["status", "url", "unavailable_reason"]].values.tolist() == [
+        ["unavailable", url, "HTTP 404"]
+    ]
+    pd.testing.assert_frame_equal(first, again)
+
+
+def test_shares_resume_requests_only_uncached_filing(
+    cfg: TremorConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done_code, pending_code = "111111", "222222"
+    base = "https://nsearchives.nseindia.in/corporate/xbrl/"
+    raw = cfg.paths.data_raw / "shares_outstanding" / "nse"
+    state = cfg.paths.artifacts / "state" / "shares_outstanding"
+    write_state(
+        state / f"{cfg.fundamentals.shares_start_date}_{DAY}.json",
+        {"quarter_schema": 1, "completed": [done_code], "failed": {}},
+    )
+    rows = [
+        {"date": "30-JUN-2026", "recordId": "one", "xbrl": base + "cached.xml"},
+        {"date": "30-SEP-2026", "recordId": "two", "xbrl": base + "pending.xml"},
+    ]
+    xml = (
+        '<xbrl><NumberOfShares contextRef="ShareholdingPatternI">100</NumberOfShares>'
+        '<NumberOfFullyPaidUpEquityShares contextRef="ShareholdingPatternI">100'
+        "</NumberOfFullyPaidUpEquityShares></xbrl>"
+    )
+    _, known, _ = filing_dates(rows[0], cfg.fundamentals.filing_grace_days)
+    key = filing_cache_key(rows[0]["xbrl"], known)
+    write_raw_json(raw / "filings" / pending_code / f"{key}.json", {"body": xml}, {}, known)
+    write_raw_json(
+        raw / "index" / str(DAY) / f"{pending_code}.json",
+        {"body": json.dumps(rows)},
+        {},
+        known,
+    )
+    calls: list[str] = []
+
+    def get(_cache: NSECache, url: str) -> requests.Response:
+        calls.append(url)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = xml.encode()
+        return response
+
+    monkeypatch.setattr(NSECache, "_request", get)
+    cache = NSECache(cfg)
+    try:
+        saved = collect_shares(
+            cfg, [(done_code, "DONE"), (pending_code, "OPEN")], snapshot=DAY, cache=cache
+        )
+    finally:
+        cache.session.close()
+    assert calls == [base + "pending.xml"]
+    assert saved["shares"].tolist() == [100, 100]

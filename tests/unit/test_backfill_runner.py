@@ -4,6 +4,7 @@ from collections import Counter
 from datetime import date
 from pathlib import Path
 from threading import Barrier, Event
+from time import monotonic
 
 import pandas as pd
 import pytest
@@ -11,8 +12,10 @@ import requests
 from typer.testing import CliRunner
 
 from tremor import cli
-from tremor.common.io import read_state
+from tremor.common.io import read_state, write_state
 from tremor.core.config import BackfillCfg, TremorConfig
+from tremor.ingest.pdfs import PDFCollectionResult
+from tremor.pipeline import backfill_stages
 from tremor.pipeline.backfill_control import (
     HostBusyError,
     RequestHealth,
@@ -22,6 +25,7 @@ from tremor.pipeline.backfill_control import (
     protect_requests,
 )
 from tremor.pipeline.backfill_runner import (
+    _legacy_progress_hashes,
     isolated_config,
     progress_path,
     render_backfill_status,
@@ -46,13 +50,14 @@ def test_host_locks_conflict_only_on_same_host(tmp_path: Path) -> None:
 def test_rolling_failure_stop_and_repeated_limits() -> None:
     stop = Event()
     health = RequestHealth(BackfillCfg(), stop, None, lambda _: None)
-    for _ in range(48):
+    for _ in range(284):
         health.record(200)
-    health.record(500)
+    for _ in range(15):
+        health.record(500)
     assert not stop.is_set()
-    with pytest.raises(StopBackfill, match=r"failure rate 4\.0%"):
+    with pytest.raises(StopBackfill, match=r"failure rate 5\.3%"):
         health.record(None)
-    assert stop.is_set() and health.failed == 2
+    assert not stop.is_set() and health.failed == 16
     consecutive = RequestHealth(BackfillCfg(), Event(), None, lambda _: None)
     consecutive.record(403)
     consecutive.record(429)
@@ -66,6 +71,8 @@ def test_stage_resume_preserves_checkpoint_and_canary_isolation(cfg: TremorConfi
     def execute(stage: int, run_cfg: TremorConfig, snapshot: date, canary: bool) -> StageResult:
         assert canary
         assert run_cfg.paths == isolated_config(cfg).paths
+        if stage == 6:
+            return StageResult(0)
         calls[stage] += 1
         marker = run_cfg.paths.artifacts / "collector.marker"
         if calls[stage] == 1:
@@ -81,6 +88,42 @@ def test_stage_resume_preserves_checkpoint_and_canary_isolation(cfg: TremorConfi
     assert calls[1] == 2
     assert read_state(progress_path(cfg, True))["stages"]["1"]["rows"] == 12
     assert not progress_path(cfg).exists()
+
+
+def test_final_retry_and_partial_dq_block_pass(cfg: TremorConfig) -> None:
+    calls: Counter[int] = Counter()
+
+    def execute(stage: int, run_cfg: TremorConfig, snapshot: date, canary: bool) -> StageResult:
+        calls[stage] += 1
+        return StageResult(0, int(stage == 3))
+
+    assert not run_backfill(cfg, None, canary=True, emit=lambda _: None, execute=execute)
+    state = read_state(progress_path(cfg, True))["stages"]
+    assert calls[3] == 2 and state["3"]["status"] == "failed"
+    assert calls[5] == 0 and state["6"]["status"] == "partial"
+
+
+def test_canary_resume_migrates_progress_and_skips_passed_stages(cfg: TremorConfig) -> None:
+    calls: Counter[int] = Counter()
+    ready = False
+
+    def execute(stage: int, run_cfg: TremorConfig, snapshot: date, canary: bool) -> StageResult:
+        calls[stage] += 1
+        return StageResult(stage, int(not ready and stage in {2, 5}))
+
+    def run() -> bool:
+        return run_backfill(cfg, None, canary=True, emit=lambda _: None, execute=execute)
+
+    assert not run()
+    path = progress_path(cfg, True)
+    state = read_state(path)
+    state["config_hash"] = next(iter(_legacy_progress_hashes(cfg)))
+    write_state(path, state)
+    ready = True
+    calls.clear()
+    assert run()
+    assert calls == Counter({2: 1, 5: 1, 6: 1})
+    assert all(row["status"] == "done" for row in read_state(path)["stages"].values())
 
 
 def test_all_stages_parallel_and_pdf_waits_only_for_announcements(cfg: TremorConfig) -> None:
@@ -108,6 +151,45 @@ def test_all_stages_parallel_and_pdf_waits_only_for_announcements(cfg: TremorCon
 
     assert run_backfill(cfg, None, canary=True, emit=lambda _: None, execute=execute)
     assert finished == {1, 2, 3, 4, 5, 6}
+
+
+@pytest.mark.parametrize(("status", "code", "errors"), [("ok", 200, 0), ("http_error", 503, 1)])
+def test_pdf_canary_uses_available_attachments(
+    cfg: TremorConfig, monkeypatch: pytest.MonkeyPatch, status: str, code: int, errors: int
+) -> None:
+    frame = pd.DataFrame(
+        {
+            "ann_id": ["one", "two"],
+            "scrip_code": ["10", "10"],
+            "attachment_name": ["one.pdf", ""],
+            "dissemination_time_ist": [cfg.backfill.canary_start_date] * 2,
+        }
+    )
+    monkeypatch.setattr(backfill_stages, "_read_announcements", lambda _: frame)
+    monkeypatch.setattr(
+        backfill_stages, "eligible_master", lambda *_: pd.DataFrame({"scrip_code": ["10"]})
+    )
+    monkeypatch.setattr(backfill_stages, "pdf_tier", lambda *_: "1a")
+
+    def collect(_cfg, selected, **kwargs):
+        assert list(selected["ann_id"]) == ["one"]
+        return PDFCollectionResult(
+            1,
+            pd.DataFrame(
+                {
+                    "ann_id": ["one"],
+                    "status": [status],
+                    "http_status": [code],
+                    "url_used": ["https://www.bseindia.com/xml-data/corpfiling/AttachHis/one.pdf"],
+                }
+            ),
+            pd.DataFrame({"ann_id": ["one"], "status": [status]}),
+        )
+
+    monkeypatch.setattr(backfill_stages, "collect_announcement_pdfs", collect)
+    result = backfill_stages.execute_stage(5, cfg, date(2026, 12, 2), True)
+    assert result.errors == errors
+    assert result.detail and "Available tier 1a attachments: 1" in result.detail
 
 
 def test_status_does_not_create_progress(cfg: TremorConfig) -> None:
@@ -190,3 +272,129 @@ def test_canary_first_only_releases_historical_run_after_pass(
     assert "canary results" in result.output
     assert modes == ([(None, True), (None, False)] if passed else [(None, True)])
     assert result.exit_code == int(not passed)
+
+
+def test_trip_pauses_only_stage_three_then_resumes(cfg: TremorConfig) -> None:
+    calls: Counter[int] = Counter()
+    stage_two_finished = Event()
+    tripped = Event()
+    policy = cfg.backfill.model_copy(update={"cooldown_seconds": 0})
+    cfg = cfg.model_copy(update={"backfill": policy})
+
+    def execute(stage: int, run_cfg: TremorConfig, snapshot: date, canary: bool) -> StageResult:
+        calls[stage] += 1
+        if stage == 3 and calls[stage] == 1:
+            health = active_health.get()
+            assert health is not None
+            try:
+                for _ in range(3):
+                    health.record(429)
+            finally:
+                tripped.set()
+        if stage == 2:
+            assert tripped.wait(5)
+            health = active_health.get()
+            assert health is not None
+            health.before()
+            stage_two_finished.set()
+        if stage == 3 and calls[stage] == 2:
+            assert stage_two_finished.wait(5)
+        return StageResult(0)
+
+    assert run_backfill(cfg, None, canary=True, emit=lambda _: None, execute=execute)
+    assert calls[2] == 1 and calls[3] == 2
+    result = read_state(progress_path(cfg, True))["stages"]
+    assert result["3"]["auto_resumes"] == 1
+    assert result["3"]["last_heartbeat"]
+
+
+def test_transport_retry_counts_only_final_outcome(
+    cfg: TremorConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tremor.ingest.bse_client import BSEClient
+
+    outcomes = iter([None, 200, None, None])
+
+    def request(_session, _method, _url, **kwargs):
+        status = next(outcomes)
+        if status is None:
+            raise ConnectionError("mock wire failure")
+        response = requests.Response()
+        response.status_code = status
+        return response
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    health = RequestHealth(
+        BackfillCfg(transport_backoff_seconds=(0,)), Event(), None, lambda _: None
+    )
+    token = active_health.set(health)
+    try:
+        with protect_requests(), requests.Session() as session:
+            client = BSEClient(cfg, client_factory=lambda **_: session)
+            client.delay_seconds = client.retry_initial_wait_seconds = (
+                client.retry_jitter_seconds
+            ) = 0
+            client.max_retries = 1
+            with client:
+                assert client._request(lambda api: session.get("https://example.invalid")).ok
+                with pytest.raises(ConnectionError):
+                    client._request(lambda api: session.get("https://example.invalid"))
+    finally:
+        active_health.reset(token)
+    assert (health.done, health.retried, health.failed) == (1, 1, 1)
+    assert list(health.window) == [False, True]
+
+
+def test_adaptive_announcement_spacing_and_backoff() -> None:
+    health = RequestHealth(BackfillCfg(), Event(), None, lambda _: None, 1.5)
+    for expected in (30, 60, 120, 120):
+        health.observe_attempt(None, announcement=True)
+        assert health.backoff == expected
+    assert health.delay == 3
+    health.observe_attempt(200, announcement=True)
+    assert health.backoff == 0
+    for _ in range(49):
+        health.observe_attempt(200, announcement=True)
+    assert health.delay == 1.5
+
+
+def test_auto_resume_budget_exhaustion_marks_needs_attention(cfg: TremorConfig) -> None:
+    policy = cfg.backfill.model_copy(update={"cooldown_seconds": 0, "max_auto_resumes": 2})
+    cfg = cfg.model_copy(update={"backfill": policy})
+    attempts = 0
+
+    def execute(stage: int, run_cfg: TremorConfig, snapshot: date, canary: bool) -> StageResult:
+        nonlocal attempts
+        if stage == 3:
+            attempts += 1
+            health = active_health.get()
+            assert health is not None
+            for _ in range(3):
+                health.record(403)
+        return StageResult(0)
+
+    assert not run_backfill(cfg, None, canary=True, emit=lambda _: None, execute=execute)
+    saved = read_state(progress_path(cfg, True))["stages"]
+    assert attempts == 3
+    assert saved["3"]["status"] == "needs_attention"
+    assert saved["3"]["auto_resumes"] == 2
+    assert saved["5"]["status"] == "pending"
+    assert saved["6"]["status"] == "partial"
+
+
+def test_running_stage_heartbeats_during_local_work(cfg: TremorConfig) -> None:
+    policy = cfg.backfill.model_copy(update={"heartbeat_seconds": 1})
+    cfg = cfg.model_copy(update={"backfill": policy})
+
+    def execute(stage: int, run_cfg: TremorConfig, snapshot: date, canary: bool) -> StageResult:
+        if stage == 1:
+            path = progress_path(cfg, True)
+            first_beat = read_state(path)["stages"]["1"]["last_heartbeat"]
+            expires = monotonic() + 5
+            pause = Event()
+            while read_state(path)["stages"]["1"]["last_heartbeat"] == first_beat:
+                assert monotonic() < expires
+                pause.wait(0.05)
+        return StageResult(0)
+
+    assert run_backfill(cfg, 1, canary=True, emit=lambda _: None, execute=execute)

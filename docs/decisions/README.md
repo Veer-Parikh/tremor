@@ -37,3 +37,5 @@ Unresolved questions live in [`open-decisions.md`](open-decisions.md) until they
 | [0019](0019-backfill-window-lookback-and-split-pdf-tiers.md) | Correct the historical window and split the PDF priority tier | Accepted | 2026-12-02 |
 | [0020](0020-known-on-shares-and-nse-sector.md) | Store filing availability and one NSE sector taxonomy | Accepted | 2026-12-02 |
 | [0021](0021-backfill-runner-coordination.md) | Coordinate historical stages by host and checkpoint | Accepted | 2026-12-02 |
+| [0022](0022-backfill-item-resolution.md) | Require backfill items to resolve before marking a stage complete | Accepted | 2026-12-02 |
+| [0023](0023-stage-local-backfill-recovery.md) | Recover backfill stages independently | Accepted | 2026-12-03 |

@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from datetime import time as datetime_time
+from math import ceil
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import quote
@@ -26,6 +27,7 @@ import pandas as pd
 from tremor.common.io import read_state, write_raw_json, write_state
 from tremor.core.cancellation import check_cancelled
 from tremor.core.config import TremorConfig
+from tremor.core.http_retry import is_transient_http_error
 from tremor.core.logging import get_logger
 from tremor.ingest.bse_client import (
     BSEClient,
@@ -88,6 +90,11 @@ class _DayData:
     rows_fetched: int
     pages: int
     retries: int
+    rowcnt: int
+
+
+class _DaySnapshotChangedError(ValueError):
+    """Cached pages do not belong to a consistent exchange snapshot."""
 
 
 class _DayCollectionError(RuntimeError):
@@ -282,18 +289,35 @@ def _collect_day(
     rows_fetched = 0
     pages = 0
     expected_total: int | None = None
+    expected_pages = 1
+    page_size = cfg.backfill.announcement_page_size
+    page_no = 1
+    first_failure: Exception | None = None
 
     client = BSEClient(cfg, client_factory=client_factory)
     try:
         with client:
-            page_no = 1
-            while expected_total is None or rows_fetched < expected_total:
-                cached = _latest_page_path(day_directory, page_no) if reuse_existing else None
-                if cached is not None:
-                    response, fetched_at = _read_raw_page(cached)
-                    raw_file = cached
+            while page_no <= expected_pages:
+                check_cancelled()
+                raw_file = _latest_page_path(day_directory, page_no) if reuse_existing else None
+                if raw_file is not None:
+                    response, fetched_at = _read_raw_page(raw_file)
                 else:
-                    response = client.announcements_page(page_no, trading_day)
+                    try:
+                        response = client.announcements_page(page_no, trading_day)
+                    except Exception as error:
+                        if not is_transient_http_error(error) or expected_total is None:
+                            raise
+                        if first_failure is None:
+                            first_failure = error
+                        log.warning(
+                            "BSE page exhausted retries for %s page %s: %s",
+                            trading_day,
+                            page_no,
+                            error,
+                        )
+                        page_no += 1
+                        continue
                     fetched_at_value = datetime.now(ZoneInfo(cfg.market.timezone))
                     request_params = {
                         "page_no": page_no,
@@ -310,36 +334,35 @@ def _collect_day(
                 page_total = response_total_rows(response)
                 if expected_total is None:
                     expected_total = page_total
+                    expected_pages = max(1, ceil(page_total / page_size))
                 elif page_total != expected_total:
-                    raise ValueError(
+                    raise _DaySnapshotChangedError(
                         f"BSE ROWCNT changed while paging {trading_day}: "
                         f"{expected_total} -> {page_total}"
                     )
-                if not page_rows and expected_total:
-                    raise ValueError(
-                        f"BSE returned no rows on page {page_no} before ROWCNT={expected_total}"
+                expected_rows = min(page_size, expected_total - (page_no - 1) * page_size)
+                if len(page_rows) != expected_rows:
+                    raise _DaySnapshotChangedError(
+                        f"BSE page {page_no} for {trading_day} has {len(page_rows)} rows; "
+                        f"expected {expected_rows} at ROWCNT={expected_total}"
                     )
-                if rows_fetched + len(page_rows) > expected_total:
-                    raise ValueError(
-                        f"BSE returned more rows than ROWCNT={expected_total} for {trading_day}"
-                    )
-
                 rows_fetched += len(page_rows)
                 pages += 1
                 normalized_rows.extend(
                     _normalized_row(row, fetched_at, raw_file) for row in page_rows
                 )
-                if expected_total == 0 or rows_fetched == expected_total:
-                    break
                 page_no += 1
+            if first_failure is not None:
+                raise first_failure
+            if pages != expected_pages or rows_fetched != expected_total:
+                raise ValueError(f"BSE stored pages and rows do not match ROWCNT for {trading_day}")
     except Exception as error:
         raise _DayCollectionError(error, rows_fetched, pages, client.retry_count) from error
-    retries = client.retry_count
 
     frame = pd.DataFrame.from_records(normalized_rows, columns=ANNOUNCEMENT_COLUMNS)
     for column in ("news_time_ist", "dissemination_time_ist", "fetched_at"):
         frame[column] = pd.to_datetime(frame[column], utc=True).dt.tz_convert("Asia/Kolkata")
-    return _DayData(frame, rows_fetched, pages, retries)
+    return _DayData(frame, rows_fetched, pages, client.retry_count, rows_fetched)
 
 
 def _calendar_days(
@@ -409,6 +432,8 @@ def run_announcements(
     state_path = Path(cfg.paths.announcement_state)
     state = read_state(state_path)
     completed_days, pending_days, failed_days = _state_components(state)
+    refresh_days = set(state.get("refresh_days", []))
+    day_details = state.setdefault("day_details", {})
 
     requested_end = end or (cfg.data.end_date if mode == "backfill" else current_day)
     effective_end = min(current_day, requested_end)
@@ -465,6 +490,7 @@ def run_announcements(
         iso_day = trading_day.isoformat()
         can_mark_complete = _can_mark_complete(trading_day, current_day, clock_now)
         if not can_mark_complete:
+            refresh_days.add(iso_day)
             completed_days.discard(iso_day)
             pending_days.add(iso_day)
         if mode == "backfill" and iso_day in completed_days and not force:
@@ -492,17 +518,28 @@ def run_announcements(
             day_data = _collect_day(
                 cfg,
                 trading_day,
-                reuse_existing=(mode == "backfill" and not force and iso_day not in pending_days),
+                reuse_existing=(mode == "backfill" and not force and iso_day not in refresh_days),
                 client_factory=client_factory,
             )
             new_rows = _store_normalized(normalized_directory, day_data.rows)
+            day_details[iso_day] = {
+                "rowcnt": day_data.rowcnt,
+                "pages_expected": max(
+                    1, ceil(day_data.rowcnt / cfg.backfill.announcement_page_size)
+                ),
+                "pages_fetched": day_data.pages,
+                "rows_stored": day_data.rows_fetched,
+                "normalized_unique_rows": int(day_data.rows["ann_id"].nunique()),
+            }
             if can_mark_complete:
+                refresh_days.discard(iso_day)
                 completed_days.add(iso_day)
                 pending_days.discard(iso_day)
             else:
                 completed_days.discard(iso_day)
                 pending_days.add(iso_day)
             failed_days.pop(iso_day, None)
+            state["refresh_days"] = sorted(refresh_days)
             state["completed_days"] = sorted(completed_days)
             state["pending_days"] = sorted(pending_days)
             state["failed_days"] = failed_days
@@ -524,6 +561,7 @@ def run_announcements(
             if iso_day not in completed_days:
                 pending_days.add(iso_day)
                 state["pending_days"] = sorted(pending_days)
+                state["refresh_days"] = sorted(refresh_days)
                 write_state(state_path, state)
             raise
         except Exception as error:
@@ -532,6 +570,11 @@ def run_announcements(
                 if isinstance(error, _DayCollectionError) and error.__cause__ is not None
                 else error
             )
+            if isinstance(root_error, _DaySnapshotChangedError):
+                refresh_days.add(iso_day)
+            if mode == "backfill":
+                completed_days.discard(iso_day)
+            state["refresh_days"] = sorted(refresh_days)
             failed_days[iso_day] = f"{type(root_error).__name__}: {root_error}"
             state["completed_days"] = sorted(completed_days)
             state["pending_days"] = sorted(pending_days)

@@ -35,6 +35,7 @@ from tenacity import (
 
 from tremor.core.cancellation import check_cancelled
 from tremor.core.config import TremorConfig
+from tremor.core.http_retry import track_request_retries
 from tremor.core.logging import get_logger
 from tremor.ingest.universe import build_in_universe_announcements
 
@@ -269,6 +270,7 @@ def _alternate_history_url(url: str) -> str | None:
     ).geturl()
 
 
+@track_request_retries
 def _get_with_retries(
     cfg: TremorConfig,
     url: str,

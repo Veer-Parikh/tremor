@@ -18,6 +18,8 @@ File name: `YYYY-MM-DD-<topic>.md`, from [`0000-audit-template.md`](0000-audit-t
 
 ## Index
 
+- [Step 8 offline backfill runner verification](2026-12-02-step-8-backfill-runner.md)
+
 - [Step 7B market cap and backfill readiness](2026-12-02-step-7b-market-cap-and-backfill-plan.md)
 
 - [Historical config correction and split-tier projection](2026-12-02-config-correction.md)
@@ -35,3 +37,5 @@ File name: `YYYY-MM-DD-<topic>.md`, from [`0000-audit-template.md`](0000-audit-t
 | 2026-12-01 | [Step 3B price data](2026-12-01-step-3b-price-data.md) | 247-date official calendar, price gaps recorded, BSE cross-check complete |
 | 2026-12-01 | [Step 6 universe and PDFs](2026-12-01-step-6-universe-pdfs.md) | Active-group coverage, in-universe PDF checkpoint, and historical source probes |
 | 2026-12-01 | [Step 6B universe and PDFs](2026-12-01-step-6b-universe-pdfs.md) | A/B category scope, all-status survivorship, PDF/text quality, and label-window safeguards |
+- [Step 8B canary diagnosis and measured plan, 2026-12-02](2026-12-02-step-8b-canary-diagnosis.md)
+- [Step 8C historical checkpoint integrity and recovery, 2026-12-03](2026-12-03-step-8c-backfill-recovery.md)

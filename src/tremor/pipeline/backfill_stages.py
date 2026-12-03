@@ -16,7 +16,14 @@ from tremor.core.config import TremorConfig
 from tremor.core.logging import get_logger
 from tremor.ingest.announcements import run_announcements
 from tremor.ingest.dq_report import render_dq_report
-from tremor.ingest.fundamentals import IST, NSECache, collect_sectors, collect_shares
+from tremor.ingest.fundamentals import (
+    IST,
+    NSECache,
+    collect_sectors,
+    collect_shares,
+    expected_share_quarters,
+    share_listing_dates,
+)
 from tremor.ingest.master import build_company_master, collect_corporate_actions, valid_bse_groups
 from tremor.ingest.pdfs import collect_announcement_pdfs, pdf_tier
 from tremor.ingest.prices import collect_prices
@@ -81,7 +88,15 @@ def _fundamentals(cfg: TremorConfig, snapshot: date, canary: bool) -> StageResul
     try:
         shares = collect_shares(cfg, companies, snapshot=snapshot, cache=cache)
         sector_day = datetime.now(IST).date()
-        sectors = collect_sectors(cfg, companies, snapshot=sector_day, cache=cache)
+        sector_path = cfg.paths.data_interim / "sector" / "part.parquet"
+        saved = pd.read_parquet(sector_path) if sector_path.exists() else pd.DataFrame()
+        covered = (
+            set(saved.loc[saved["snapshot_date"].ge(snapshot), "scrip_code"])
+            if not saved.empty
+            else set()
+        )
+        remaining = [(code, symbol) for code, symbol in companies if code not in covered]
+        sectors = collect_sectors(cfg, remaining, snapshot=sector_day, cache=cache)
     finally:
         cache.session.close()
     filename = f"{cfg.fundamentals.shares_start_date}_{snapshot}.json"
@@ -89,18 +104,35 @@ def _fundamentals(cfg: TremorConfig, snapshot: date, canary: bool) -> StageResul
     failures = state.get("failed", {})
     codes = set(selected["scrip_code"])
     share_rows = shares.loc[shares["scrip_code"].isin(codes)]
-    sector_rows = sectors.loc[
-        sectors["scrip_code"].isin(codes) & sectors["snapshot_date"].eq(sector_day)
-    ]
+    sector_rows = (
+        sectors.loc[sectors["scrip_code"].isin(codes) & sectors["snapshot_date"].ge(snapshot)]
+        .sort_values("snapshot_date")
+        .drop_duplicates("scrip_code", keep="last")
+    )
     errors = len(codes.intersection(failures)) + len(codes - set(sector_rows["scrip_code"]))
+    detail = f"{len(share_rows)} share rows; {len(sector_rows)} sector rows"
     if canary:
-        errors += len(codes - set(share_rows["scrip_code"])) + int(
-            sector_rows["sector"].isna().sum()
-        )
+        listing = share_listing_dates(cfg)
+        lines = ["Symbol | Expected quarters | Fetched | Unavailable | Unresolved"]
+        for code, symbol in companies:
+            rows = share_rows.loc[share_rows["scrip_code"].eq(code)]
+            expected = expected_share_quarters(cfg, listing.get(symbol), snapshot)
+            fetched = expected & set(rows.loc[rows["shares"].notna(), "quarter_end"])
+            unavailable = (expected - fetched) & set(
+                rows.loc[rows["status"].eq("unavailable"), "quarter_end"]
+            )
+            missing = len(expected - fetched - unavailable)
+            errors += missing + int(symbol not in listing)
+            lines.append(
+                f"{symbol} | {len(expected)} | {len(fetched)} | {len(unavailable)} | {missing}"
+            )
+        log.info("\n%s", "\n".join(lines))
+        detail += "\n" + "\n".join(lines)
+        errors += int(sector_rows["sector"].isna().sum())
     return StageResult(
         len(share_rows) + len(sector_rows),
         errors,
-        f"{len(share_rows)} share rows; {len(sector_rows)} sector rows",
+        detail,
     )
 
 
@@ -116,12 +148,13 @@ def _pdfs(cfg: TremorConfig, snapshot: date, canary: bool) -> StageResult:
     selected = frame.loc[
         days.between(start, end) & frame["scrip_code"].astype(str).isin(companies["scrip_code"])
     ]
+    attached = selected["attachment_name"].fillna("").astype(str).str.strip().ne("")
+    selected = selected.loc[attached]
+    tier = [pdf_tier(row, cfg) == "1a" for row in selected.to_dict("records")]
+    selected = selected.loc[tier]
+    available = len(selected)
     if canary:
-        attached = selected["attachment_name"].fillna("").astype(str).str.strip().ne("")
-        selected = selected.loc[attached]
-        tier = [pdf_tier(row, cfg) == "1a" for row in selected.to_dict("records")]
-        selected = selected.loc[tier].sort_values("ann_id").head(cfg.backfill.canary_pdfs)
-    shortage = max(0, cfg.backfill.canary_pdfs - len(selected)) if canary else 0
+        selected = selected.sort_values("ann_id").head(cfg.backfill.canary_pdfs)
     result = collect_announcement_pdfs(
         cfg,
         selected,
@@ -130,14 +163,32 @@ def _pdfs(cfg: TremorConfig, snapshot: date, canary: bool) -> StageResult:
         tier="1a",
         persist_universe=False,
     )
-    latest = result.manifest.drop_duplicates("ann_id", keep="last")
-    terminal = latest["status"].isin(["http_error", "not_pdf", "corrupt"])
-    errors = int(terminal.sum())
-    return StageResult(
-        len(result.extracted_text),
-        errors + shortage if canary else 0,
-        f"{errors} terminal attachment errors; {shortage} fewer than the canary attachment target",
+    ids = set(selected["ann_id"].astype(str))
+    latest = result.manifest.loc[result.manifest["ann_id"].astype(str).isin(ids)]
+    latest = latest.drop_duplicates("ann_id", keep="last")
+    http_error = latest["status"].eq("http_error")
+    unavailable = http_error & latest["http_status"].isin([404, 410])
+    terminal = unavailable | latest["status"].isin(["not_pdf", "corrupt"])
+    unresolved = len(ids) - len(latest) + int((http_error & ~unavailable).sum())
+    terminal_count = int(terminal.sum())
+    endpoint = (
+        latest.loc[latest["status"].eq("ok"), "url_used"]
+        .astype("string")
+        .str.extract(r"(AttachHis|AttachLive)")[0]
+        .value_counts()
+        .to_dict()
     )
+    extracted = result.extracted_text.loc[result.extracted_text["ann_id"].astype(str).isin(ids)]
+    statuses = extracted["status"].value_counts().to_dict()
+    for status in ("ok", "no_text", "too_large", "not_pdf", "http_error"):
+        statuses.setdefault(status, 0)
+    detail = (
+        f"Available tier 1a attachments: {available}; extraction={statuses}; "
+        f"endpoints={endpoint}; terminal errors={terminal_count}; unresolved={unresolved}"
+    )
+    if terminal_count / max(1, len(ids)) > cfg.backfill.pdf_terminal_failure_fraction:
+        unresolved += terminal_count
+    return StageResult(len(extracted), unresolved, detail)
 
 
 def execute_stage(stage: int, cfg: TremorConfig, snapshot: date, canary: bool) -> StageResult:
@@ -198,16 +249,17 @@ def execute_stage(stage: int, cfg: TremorConfig, snapshot: date, canary: bool) -
         missing = expected - set(frame["ticker"].astype(str))
         return StageResult(
             len(frame),
-            len(missing) if canary else int(frame.empty),
+            len(missing),
             f"{len(missing)} tickers without bars",
         )
     if stage == 5:
         return _pdfs(cfg, snapshot, canary)
-    report = render_dq_report(
-        cfg,
-        company_scope=_selected_companies(
+    try:
+        scope = _selected_companies(
             cfg, snapshot, cfg.backfill.canary_fundamentals_companies if canary else None
-        ),
-    )
+        )
+    except (FileNotFoundError, ValueError):
+        scope = None
+    report = render_dq_report(cfg, company_scope=scope)
     log.info("%s", report)
     return StageResult(0, detail="Read-only DQ report written to the stage log")

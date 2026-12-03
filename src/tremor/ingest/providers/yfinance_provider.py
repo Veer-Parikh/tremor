@@ -25,6 +25,7 @@ from tenacity import Retrying, retry_if_exception_type, stop_after_attempt, wait
 
 from tremor.common.io import write_raw_json
 from tremor.core.config import TremorConfig
+from tremor.core.http_retry import track_request_retries
 from tremor.core.logging import get_logger
 from tremor.ingest.providers.base import DAILY_PRICE_COLUMNS
 
@@ -225,6 +226,7 @@ class YFinanceProvider:
                 )
         return None
 
+    @track_request_retries
     def _download_batch(
         self, tickers: list[str], start: date, end: date
     ) -> tuple[pd.DataFrame, datetime]:

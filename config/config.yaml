@@ -157,9 +157,17 @@ backfill:
   weekday_announcement_pages: 13
   results_weekday_pages: 26
   results_week_share: 0.30
-  failure_window: 100
-  failure_min_requests: 50
-  failure_fraction: 0.02
+  failure_window: 300
+  failure_min_requests: 300
+  failure_fraction: 0.05
+  cooldown_seconds: 600
+  max_auto_resumes: 6
+  transport_backoff_seconds: [30, 60, 120]
+  announcement_spacing_multiplier: 1.25
+  announcement_spacing_max_seconds: 3.0
+  announcement_spacing_reset_successes: 50
+  heartbeat_seconds: 60
+  announcement_page_size: 50
   repeated_limit_responses: 3
   status_interval_seconds: 300
   canary_start_date: "2022-01-03"
@@ -167,6 +175,7 @@ backfill:
   canary_fundamentals_companies: 20
   canary_price_companies: 50
   canary_pdfs: 200
+  pdf_terminal_failure_fraction: 0.02
   weekend_announcement_pages: 3
   bse_package_groups: 24
   tier1a_projected_pdfs: 61671   # results/quiet blend from the config-correction audit

@@ -1,12 +1,12 @@
 # Current state
 
-_Last updated: 2026-12-02 13:48 IST by Codex_
+_Last updated: 2026-12-03 10:08 IST by Codex_
 
 ## Phase
 
-**Phase 1 — Data gathering: in progress.** The Step 7B fundamentals and offline backfill
-planner are implemented and verified. The phase remains open for the manual exchange
-check, one-month chain, and full-range exit criteria.
+**Phase 1 — Data gathering: in progress.** Historical backfill is stopped at a saved
+checkpoint. Step 8C adds stage-local recovery and validates saved announcement days.
+A supervised historical resume, manual exchange check, and full-range exit criteria remain open.
 Plan: [`docs/plans/phases/phase-1-data-gathering.md`](../docs/plans/phases/phase-1-data-gathering.md)
 
 ## Done
@@ -89,7 +89,18 @@ Plan: [`docs/plans/phases/phase-1-data-gathering.md`](../docs/plans/phases/phase
   Current NSE sector coverage is 1,008 of 1,009, with only BALKRISHNA unclassified.
   The [Step 7B audit](../docs/audits/2026-12-02-step-7b-market-cap-and-backfill-plan.md) records
   the bounded verification and offline backfill plan. No full historical backfill ran.
-- Latest complete test run: 128 passed, 15 skipped; Ruff, formatting, strict mypy and
+- Step 8 added a resumable six-stage runner and status reader. Stage 1 freezes all active
+  A/B eligible companies with validated NSE ISIN matches. The canary is isolated and the
+  optional canary gate blocks historical work if a canary stage fails. The
+  [audit](../docs/audits/2026-12-02-step-8-backfill-runner.md) records the offline checks.
+- Step 8B added explicit unavailable share quarters, a final retry pass, a PDF
+  canary target based on available attachments, partial DQ, and measured plan rates. The
+  [canary audit](../docs/audits/2026-12-02-step-8b-canary-diagnosis.md) records the evidence and limitations.
+- Step 8C added final-outcome failure accounting, per-stage cooldown and resume,
+  BSE transport backoff and adaptive spacing, heartbeats, and exact historical
+  announcement page checks. The [audit](../docs/audits/2026-12-03-step-8c-backfill-recovery.md)
+  covers 314 completed days and the 2022-11-11 partial snapshot.
+- Latest complete test run: 150 passed, 15 skipped; Ruff, formatting, strict mypy and
   `git diff --check` passed.
 
 ## Next steps
@@ -100,8 +111,10 @@ Plan: [`docs/plans/phases/phase-1-data-gathering.md`](../docs/plans/phases/phase
 4. Await the IndianAPI decision after an authenticated probe and price comparison can be run with
    `INDIANAPI_KEY` configured; do not change the default provider meanwhile.
 
-The historical run remains on hold. The [backfill runbook](../docs/runbooks/backfill.md)
-documents planning and recovery. The shares table contains the bounded ten-company sample.
+The historical run remains stopped for the operator to resume. Stages 1 and 4 are
+complete. Stage 2 has saved 6,084 successful requests. Stage 3 awaits pages 25–42
+for 2022-11-11, followed by the remaining dates. The [runbook](../docs/backfill_runbook.md)
+documents the commands and recovery.
 
 ## Blockers
 

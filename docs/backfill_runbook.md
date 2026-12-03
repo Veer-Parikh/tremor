@@ -1,8 +1,8 @@
 # Historical backfill runbook
 
 Run commands from the Tremor repository root in PowerShell with the project's Python
-environment active. The Step 8 handoff verified the runner with offline tests. The live
-canary and historical backfill are pending.
+environment active. The historical run is at a saved checkpoint from 2026-12-02.
+The Step 8C runner changes were verified offline. See the checkpoint audit before resuming.
 
 ## Inspect and run the canary
 
@@ -17,9 +17,10 @@ The canary writes all raw, interim, report, log, and checkpoint files under
 collects BSE announcements for January 3–14, 2022, shares and sectors for 20 eligible
 companies, and prices for 50 eligible tickers over the full price window plus three
 benchmarks. It then selects up to 200 attached tier 1a filings from those dates by
-stable announcement ID order, forcing the old-date AttachHis preference. A shortage
-fails the PDF stage even after exercising the available attachments. DQ reads the
-isolated outputs after the required stages pass. The final table compares stage rows,
+stable announcement ID order, forcing the old-date AttachHis preference. The target is
+the smaller of 200 and the available count. The PDF stage fails when unresolved
+requests remain after retry or terminal errors exceed the configured share (2% by default). DQ always reads the isolated outputs and labels its
+report partial if preceding stages did not pass. The final table compares stage rows,
 HTTP/data errors, 403/429 hits, and elapsed time against the request-spacing estimate.
 
 ## Historical commands
@@ -61,23 +62,28 @@ python -m tremor.cli backfill run --stage 6
 ## Request and raw disk budgets
 
 Estimates use 2,328 eligible active A/B companies with unique validated NSE ISIN matches,
-1.5 seconds per observed HTTP request, one XBRL per quarterly slot from 2021-Q1 through
+one XBRL per quarterly slot from 2021-Q1 through
 2026-Q3, and configured Yahoo provider batches of up to 100 symbols. Stage 1 determines
-actual membership. Quiet/result weekdays use 13/26 pages, weekends use three, and the
-blend assumes 30% results weeks. Times exclude extra requests, transfers, retry delays,
-and parsing. Requests are per stage, so simultaneous stages can reduce elapsed time.
+actual membership. The rebuilt plan uses 18/25 pages per quiet/results weekday,
+three pages per weekend day, and a 30% results blend. Measured rates are 1.506 s per
+fundamentals request, 1.603 s per announcement page, 3.163 s per price symbol, and
+2.2 s per PDF. Simultaneous stages can reduce elapsed time.
 
 Stage 1 freezes the eligible cohort by snapshot date under `artifacts/backfill_eligible/`.
 Later price-source availability does not change which companies qualify.
 
-| Stage | Expected request spacing | Estimated raw disk |
+| Stage | Expected duration | Estimated raw disk |
 | --- | ---: | ---: |
 | 1 · Master and mapping | 0.03 h | About 7 MiB at roughly 90 kB per cached master response, plus the equity list and actions |
-| 2 · Shares and sector | 24.25 h before sector bulk/cache savings | About 22.4 GiB assuming ~334 kB per XBRL plus base64 overhead, ~51 kB per index, and ~3 kB per quote. Revisions and off-cycle filings can increase this. |
-| 3 · Announcements | 7.58 h quiet, 9.66 h blended, 14.52 h results | About 1.17, 1.49, or 2.24 GiB at ~69 kB per saved page |
-| 4 · Prices | 24 provider batches, about 0.97 h at one HTTP chart per symbol | About 0.20 GiB at ~58 bytes per symbol-session and ~1,500 sessions, before retries or alternate symbols |
-| 5 · Tier 1a PDFs | 25.70 h at one request per attachment | About 71 GiB transferred if mean size stays near 1.24 MB. Roughly 2.2 GiB retained with 50 samples and an illustrative 3% of responses retained for unsupported extraction. Monitor actual disk usage. |
+| 2 · Shares and sector | 24.34 h before sector bulk/cache savings | About 22.4 GiB assuming ~334 kB per XBRL plus base64 overhead, ~51 kB per index, and ~3 kB per quote. Revisions and off-cycle filings can increase this. |
+| 3 · Announcements | 10.95 h quiet, 12.15 h blended, 14.95 h results | About 1.58, 1.75, or 2.16 GiB at ~69 kB per saved page |
+| 4 · Prices | 24 provider batches, about 2.05 h | About 0.20 GiB at ~58 bytes per symbol-session and ~1,500 sessions, before retries or alternate symbols |
+| 5 · Tier 1a PDFs | 37.69 h at 2.2 seconds per attachment | About 71 GiB transferred if mean size stays near 1.24 MB. Roughly 2.2 GiB retained with 50 samples and an illustrative 3% of responses retained for unsupported extraction. Monitor actual disk usage. |
 | 6 · DQ | 0 request hours | No raw data |
+
+If historical progress exists, `backfill plan` also prints the remaining workload and
+wall-clock estimate using the real run’s Stage 2 and 3 throughput. Cooldown, PDF
+fallback, and local DQ time are additional.
 
 The canary spacing estimates are about 12 s, 12.5 min, 3.4 min, 1.3 min, 5 min, and
 zero for stages 1 through 6. Live timings may be longer.
@@ -90,14 +96,29 @@ python -m tremor.cli backfill status --canary
 ```
 
 The combined runner prints one line per stage every five minutes. The historical
-checkpoint is `artifacts/backfill/progress.json`; historical stage logs are
-`logs/backfill_stage<N>.log`. Status reads the last atomic checkpoint. While a request
-is in flight, the ETA and elapsed values reflect the most recent update.
+checkpoint is `artifacts/backfill/progress.json`. Historical stage logs are under
+`logs/backfill_stage<N>.log`. Status reads the last atomic checkpoint. It shows the
+current spacing, ETA, final failures, recovered retries, auto-resume count, and the
+last heartbeat. The runner writes a heartbeat at least every 60 seconds while a stage
+is active or cooling down. A timestamp older than the interval can indicate a stall
+or a stopped runner. During cooldown, status also shows the scheduled resume time.
+Older checkpoints distinguish legacy attempt failures from new final failures.
 
-- The breaker stops new requests when failures exceed 2% in the last 100 observed
-  requests, once at least 50 requests have been observed, or after three consecutive
-  responses in the 403/429 set. HTTP status 400 and above and transport exceptions
-  count as failures. Stop and inspect logs before resuming after a breaker trip.
+- A retried request contributes one final outcome to the breaker. A successful retry
+  increments `retried`. Failed requests count after their configured retries are
+  exhausted. A stage pauses when failures exceed 5% in the last 300 final requests
+  after a full window, or immediately on the third consecutive HTTP 403/429 response.
+- Only that stage cools down, for ten minutes. The runner resumes it from disk up to
+  six times per invocation. A further trip records `needs_attention` and gives the
+  reason. Independent stages keep running. Dependent stages wait. If collection
+  cannot finish, the runner can produce a partial DQ report from available outputs.
+- Consecutive transport failures delay the next request by 30, 60, then 120 seconds.
+  Success resets this backoff. A BSE announcement transport error also increases
+  spacing by 25%, up to three seconds with the current 1.5 s base. Fifty consecutive
+  successful announcement responses restore normal spacing.
+- An NSE archive filing 404/410 is handled as unavailable. A BSE attachment 404/410
+  can trigger archive/live fallback. Final terminal attachment failures are checked
+  against the configured error share.
 - Ctrl-C and `--max-hours` prevent new requests and let in-flight collector calls
   reach a checkpoint. A blocking request or local write can extend shutdown beyond
   the requested time cap.
@@ -106,17 +127,28 @@ is in flight, the ETA and elapsed values reflect the most recent update.
   progress file, and raw responses in place. A stale saved `running` status can be
   resumed. The breaker window starts fresh while request totals remain cumulative.
 - Successful stages are skipped. Incomplete stages reuse BSE pages and day state,
-  NSE filing/sector caches, verified Yahoo raw batches, or the PDF manifest. The
-  expiry of a current sector snapshot can require a fresh day of sector lookups.
+  NSE filing/sector caches, verified Yahoo raw batches, or the PDF manifest. A BSE day
+  is complete only when saved page coverage and the archived exchange-row count match
+  BSE ROWCNT. Historical resumes reuse good pages and fetch missing page numbers.
+  A changed ROWCNT or conflicting page shape triggers a fresh daily snapshot.
+  Normalized announcements retain one row per announcement ID. Completed sector
+  lookups remain available on a later day under the same run.
+- Failed units get one final cached retry pass. NSE historical filing 404/410 responses
+  are recorded as unavailable and reused on resume. DQ can still run offline when a
+  stage remains incomplete.
 - If your input config changed, retain the existing run artifacts and start a new
   scope in a separate workspace or restore the original config to resume.
 
 ## Keep Windows awake during the combined run
 
-Plug in the machine. In the same PowerShell window, use a process-scoped execution
-request so Windows can turn off the display while keeping the machine awake. This
-does not change permanent power settings. Keep the laptop lid open if closing it sleeps
-the computer.
+Plug in the machine and open Windows Settings. Search for sleep settings and set the
+plugged-in sleep timeout to **Never** for the duration of the run. Screen timeout can
+stay enabled. Keep the laptop lid open if closing it puts the computer to sleep.
+Restore your normal plugged-in timeout afterward.
+
+The PowerShell example below sets the calling thread’s execution state for the
+in-session command. The GUI sleep setting applies independently of the shell.
+[Microsoft documentation on Windows execution state](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate)
 
 ```powershell
 Add-Type -TypeDefinition @'

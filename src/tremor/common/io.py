@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import tempfile
+import time
 from collections.abc import Mapping
 from contextlib import suppress
 from datetime import datetime
@@ -42,7 +43,16 @@ def _atomic_write(path: Path, payload: bytes, *, replace: bool) -> None:
 
     try:
         if replace:
-            temporary_path.replace(path)
+            for attempt in range(5):
+                try:
+                    temporary_path.replace(path)
+                except PermissionError as exc:
+                    # Windows readers can briefly prevent replacement of an open file.
+                    if getattr(exc, "winerror", None) not in {5, 32} or attempt == 4:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
+                else:
+                    break
         else:
             os.link(temporary_path, path)
     finally:
@@ -110,7 +120,17 @@ def read_state(path: str | Path) -> dict[str, Any]:
     state_path = Path(path)
     if not state_path.exists():
         return {}
-    value = json.loads(state_path.read_text(encoding="utf-8"))
+    for attempt in range(5):
+        try:
+            payload = state_path.read_text(encoding="utf-8")
+        except PermissionError:
+            # Opening can also fail while Windows is replacing the directory entry.
+            if os.name != "nt" or attempt == 4:
+                raise
+            time.sleep(0.01 * (attempt + 1))
+        else:
+            break
+    value = json.loads(payload)
     if not isinstance(value, dict):
         raise ValueError(f"state file must contain a JSON object: {state_path}")
     return value

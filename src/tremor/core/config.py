@@ -199,9 +199,17 @@ class BackfillCfg(_Strict):
     weekday_announcement_pages: int = Field(13, ge=1)
     results_weekday_pages: int = Field(26, ge=1)
     results_week_share: float = Field(0.30, ge=0, le=1)
-    failure_window: int = Field(100, ge=1)
-    failure_min_requests: int = Field(50, ge=1)
-    failure_fraction: float = Field(0.02, ge=0, le=1)
+    failure_window: int = Field(300, ge=1)
+    failure_min_requests: int = Field(300, ge=1)
+    failure_fraction: float = Field(0.05, ge=0, le=1)
+    cooldown_seconds: int = Field(600, ge=0)
+    max_auto_resumes: int = Field(6, ge=0)
+    transport_backoff_seconds: tuple[float, ...] = (30, 60, 120)
+    announcement_spacing_multiplier: float = Field(1.25, ge=1)
+    announcement_spacing_max_seconds: float = Field(3, gt=0)
+    announcement_spacing_reset_successes: int = Field(50, ge=1)
+    heartbeat_seconds: int = Field(60, ge=1)
+    announcement_page_size: int = Field(50, ge=1)
     repeated_limit_responses: int = Field(3, ge=1)
     status_interval_seconds: int = Field(300, ge=1)
     canary_start_date: date = date(2022, 1, 3)
@@ -209,12 +217,17 @@ class BackfillCfg(_Strict):
     canary_fundamentals_companies: int = Field(20, ge=1)
     canary_price_companies: int = Field(50, ge=1)
     canary_pdfs: int = Field(200, ge=1)
+    pdf_terminal_failure_fraction: float = Field(0.02, ge=0, le=1)
     weekend_announcement_pages: int = Field(3, ge=0)
     bse_package_groups: int = Field(24, ge=1)
     tier1a_projected_pdfs: int = Field(61671, ge=0)
 
     @model_validator(mode="after")
     def _check_window(self) -> BackfillCfg:
+        if not self.transport_backoff_seconds or any(
+            value < 0 for value in self.transport_backoff_seconds
+        ):
+            raise ValueError("transport_backoff_seconds must list nonnegative delays")
         if self.failure_min_requests > self.failure_window:
             raise ValueError("failure_min_requests cannot exceed failure_window")
         if self.results_weekday_pages < self.weekday_announcement_pages:

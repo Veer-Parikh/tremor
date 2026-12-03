@@ -18,10 +18,12 @@ from contextvars import ContextVar
 from pathlib import Path
 from threading import Event
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 
 from tremor.core.config import BackfillCfg
+from tremor.core.http_retry import retry_observer
 from tremor.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -33,6 +35,10 @@ class HostBusyError(RuntimeError):
 
 class StopBackfill(KeyboardInterrupt):
     """Stop without being swallowed by provider retry loops."""
+
+
+class StageTrip(StopBackfill):
+    """Pause only the stage whose provider tripped the breaker."""
 
 
 @contextmanager
@@ -86,52 +92,152 @@ class RequestHealth:
         self.deadline = deadline
         self.update = update
         self.window: deque[bool] = deque(maxlen=cfg.failure_window)
-        self.done = self.failed = self.rate_limits = self.consecutive_limits = 0
+        self.done = self.failed = self.retried = self.rate_limits = self.consecutive_limits = 0
         self.last_error: str | None = None
-        self.delay = delay
+        self.trip_reason: str | None = None
+        self.base_delay = self.delay = delay
         self.last_started: float | None = None
+        self.transport_streak = self.success_streak = 0
+        self.backoff = self.backoff_until = 0.0
+        self.pending_attempts: dict[tuple[str, str, str], int | None] | None = None
 
-    def before(self) -> None:
+    def before(self, *, cooling_down: bool = False) -> None:
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise StopBackfill("Reached --max-hours")
         if self.stop.is_set():
-            raise StopBackfill(
-                "Interrupted or stopped by another stage; resume with the same command"
-            )
+            raise StopBackfill("Interrupted; resume with the same command")
+        if self.trip_reason is not None and not cooling_down:
+            raise StageTrip(self.trip_reason)
+
+    def wait(self, seconds: float, *, cooling_down: bool = False) -> None:
+        if self.deadline is not None:
+            seconds = min(seconds, self.deadline - time.monotonic())
+        self.stop.wait(max(0, seconds))
+        self.before(cooling_down=cooling_down)
 
     def pace(self) -> None:
         self.before()
+        earliest = self.backoff_until
         if self.last_started is not None:
-            self.stop.wait(max(0, self.delay - (time.monotonic() - self.last_started)))
-        self.before()
+            earliest = max(earliest, self.last_started + self.delay)
+        if earliest > time.monotonic():
+            self.wait(earliest - time.monotonic())
         self.last_started = time.monotonic()
 
-    def record(self, status: int | None) -> None:
-        failed = status is None or status >= 400
+    def observe_attempt(self, status: int | None, *, announcement: bool = False) -> None:
         limited = status in (403, 429)
+        self.rate_limits += int(limited)
+        self.consecutive_limits = self.consecutive_limits + 1 if limited else 0
+        if self.consecutive_limits >= self.cfg.repeated_limit_responses:
+            self.trip(f"{self.consecutive_limits} consecutive HTTP 403/429 responses")
+        if status is None:
+            self.transport_streak += 1
+            steps = self.cfg.transport_backoff_seconds
+            self.backoff = steps[min(self.transport_streak, len(steps)) - 1]
+            self.backoff_until = time.monotonic() + self.backoff
+        elif status < 400:
+            self.transport_streak = 0
+            self.backoff = self.backoff_until = 0
+        if not announcement:
+            return
+        if status is None:
+            self.delay = min(
+                max(self.base_delay, self.cfg.announcement_spacing_max_seconds),
+                self.delay * self.cfg.announcement_spacing_multiplier,
+            )
+        self.success_streak = self.success_streak + 1 if status is not None and status < 400 else 0
+        if self.success_streak >= self.cfg.announcement_spacing_reset_successes:
+            self.delay = self.base_delay
+
+    def trip(self, message: str) -> None:
+        self.last_error = self.trip_reason = message
+        self.update(self)
+        raise StageTrip(message)
+
+    def reset_breaker(self) -> None:
+        self.trip_reason = None
+        self.window.clear()
+        self.consecutive_limits = self.transport_streak = 0
+        self.backoff = self.backoff_until = 0
+
+    def record(
+        self,
+        status: int | None,
+        *,
+        handled_status: bool = False,
+        observed: bool = False,
+        recovered: bool = False,
+    ) -> None:
+        if not observed:
+            self.observe_attempt(status)
+        failed = not handled_status and (status is None or status >= 400)
         self.window.append(failed)
         self.failed += int(failed)
         self.done += int(not failed)
-        self.rate_limits += int(limited)
-        self.consecutive_limits = self.consecutive_limits + 1 if limited else 0
+        self.retried += int(recovered and not failed)
         if failed:
             self.last_error = f"HTTP {status}" if status is not None else "HTTP transport failure"
-        trip = None
-        if self.consecutive_limits >= self.cfg.repeated_limit_responses:
-            trip = f"{self.consecutive_limits} consecutive HTTP 403/429 responses"
-        elif len(self.window) >= self.cfg.failure_min_requests:
+        if len(self.window) >= self.cfg.failure_min_requests:
             rate = sum(self.window) / len(self.window)
             if rate > self.cfg.failure_fraction:
-                trip = f"Rolling request failure rate {rate:.1%} exceeds {self.cfg.failure_fraction:.1%}"
-        if trip:
-            self.last_error = trip
-            self.stop.set()
+                self.trip(
+                    f"Rolling final request failure rate {rate:.1%} exceeds {self.cfg.failure_fraction:.1%}"
+                )
         self.update(self)
-        if trip:
-            raise StopBackfill(trip)
+
+    def outcome(
+        self,
+        key: tuple[str, str, str],
+        status: int | None,
+        *,
+        handled_status: bool = False,
+        announcement: bool = False,
+    ) -> None:
+        self.observe_attempt(status, announcement=announcement)
+        pending = self.pending_attempts
+        if pending is not None and not handled_status and (status is None or status >= 400):
+            pending[key] = status
+            self.update(self)
+            return
+        recovered = pending is not None and key in pending
+        if recovered and pending is not None:
+            pending.pop(key)
+        if recovered:
+            location = urlparse(key[1])
+            log.info("HTTP retried successfully at %s%s", location.hostname, location.path)
+        self.record(status, handled_status=handled_status, observed=True, recovered=recovered)
+
+    @contextmanager
+    def retry_scope(self) -> Iterator[None]:
+        if self.pending_attempts is not None:
+            yield
+            return
+        pending: dict[tuple[str, str, str], int | None] = {}
+        self.pending_attempts = pending
+        try:
+            yield
+        finally:
+            self.pending_attempts = None
+            if sys.exc_info()[0] is None or isinstance(sys.exc_info()[1], Exception):
+                for key, status in pending.items():
+                    location = urlparse(key[1])
+                    log.warning(
+                        "HTTP final request failure at %s%s", location.hostname, location.path
+                    )
+                    self.record(status, observed=True)
 
 
 active_health: ContextVar[RequestHealth | None] = ContextVar("backfill_health", default=None)
+
+
+@contextmanager
+def observe_retries() -> Iterator[None]:
+    health = active_health.get()
+    if health is None:
+        yield
+    else:
+        with health.retry_scope():
+            yield
 
 
 def _guarded(original: Callable[..., Any]) -> Callable[..., Any]:
@@ -139,14 +245,37 @@ def _guarded(original: Callable[..., Any]) -> Callable[..., Any]:
         health = active_health.get()
         if health is None:
             return original(session, *args, **kwargs)
+        method = str(kwargs.get("method", args[0] if args else ""))
+        target = str(kwargs.get("url", args[1] if len(args) > 1 else ""))
+        params = repr(kwargs.get("params"))
+        url = urlparse(target)
+        announcement = url.hostname == "api.bseindia.com" and "AnnSubCategoryGetData" in url.path
+        key = (method, target.split("?", 1)[0], "") if announcement else (method, target, params)
         health.pace()
         try:
             response = original(session, *args, **kwargs)
         except Exception:
-            health.record(None)
+            log.warning("HTTP transport attempt errored at %s%s", url.hostname, url.path)
+            health.outcome(key, None, announcement=announcement)
             raise
         try:
-            health.record(int(response.status_code))
+            status = int(response.status_code)
+            historical_filing = url.hostname in {
+                "nsearchives.nseindia.in",
+                "nsearchives.nseindia.com",
+            } and url.path.startswith("/corporate/xbrl/")
+            attachment = url.hostname in {
+                "www.bseindia.com",
+                "bseindia.com",
+            } and url.path.startswith(
+                ("/xml-data/corpfiling/AttachHis/", "/xml-data/corpfiling/AttachLive/")
+            )
+            health.outcome(
+                key,
+                status,
+                announcement=announcement,
+                handled_status=status in (404, 410) and (historical_filing or attachment),
+            )
         except StopBackfill:
             response.close()
             raise
@@ -164,8 +293,10 @@ def protect_requests() -> Iterator[None]:
     curl = CurlSession.request
     requests.Session.request = _guarded(standard)  # type: ignore[method-assign]
     CurlSession.request = _guarded(curl)  # type: ignore[method-assign]
+    token = retry_observer.set(observe_retries)
     try:
         yield
     finally:
+        retry_observer.reset(token)
         requests.Session.request = standard  # type: ignore[method-assign]
         CurlSession.request = curl  # type: ignore[method-assign]

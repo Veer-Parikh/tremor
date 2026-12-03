@@ -43,7 +43,8 @@ def _run_fixture_backfill(cfg: TremorConfig) -> Any:
             "max_retries": 0,
         }
     )
-    run_cfg = cfg.model_copy(update={"data": data})
+    policy = cfg.backfill.model_copy(update={"announcement_page_size": 2})
+    run_cfg = cfg.model_copy(update={"data": data, "backfill": policy})
     return run_announcements(
         run_cfg,
         mode="backfill",

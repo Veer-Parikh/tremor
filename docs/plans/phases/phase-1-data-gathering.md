@@ -25,7 +25,9 @@ The raw zone holds announcements, PDFs, prices (raw + adjusted) and a point-in-t
 - [x] Approve Step 7 source recommendation before implementing production datasets
 - [x] Implement Step 7B fundamentals, six-stage offline plan, and bounded verification
 - [x] Implement the Step 8 resumable runner, isolated canary, status, and stop rules
-- [ ] Run the isolated canary and review results before starting the historical backfill
+- [x] Review the first canary and implement the Step 8B fixes
+- [x] Review the historical stop and implement Step 8C stage-local recovery
+- [ ] Confirm the historical checkpoint resumes cleanly with the new recovery rules
 - [x] Price collector for stocks + configured benchmarks, raw and adjusted (`ingest/prices.py`)
 - [x] Dated BSE company master, Yahoo ticker map and observed corporate actions (`ingest/master.py`)
 - [ ] Shared HTTP session: delay, retries (tenacity), identifiable User-Agent, on-disk cache
