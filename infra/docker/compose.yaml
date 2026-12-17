@@ -17,10 +17,10 @@ x-common: &common
     TREMOR_LOG_FORMAT: json
   volumes:
     - ../../config:/workspace/config:ro
-    - ../../data:/workspace/data
-    - ../../artifacts:/workspace/artifacts
-    - ../../reports:/workspace/reports
-    - ../../logs:/workspace/logs
+    - ${TREMOR_STORAGE_ROOT:-../..}/data:/workspace/data
+    - ${TREMOR_STORAGE_ROOT:-../..}/artifacts:/workspace/artifacts
+    - ${TREMOR_STORAGE_ROOT:-../..}/reports:/workspace/reports
+    - ${TREMOR_STORAGE_ROOT:-../..}/logs:/workspace/logs
     - hf-cache:/home/tremor/.cache   # sentence-transformer weights (N5: cache heavy steps)
 
 services:
@@ -44,10 +44,10 @@ services:
       - "${STREAMLIT_PORT:-8501}:8501"
     volumes:
       - ../../config:/workspace/config:ro
-      - ../../artifacts:/workspace/artifacts:ro   # dashboard is read-only
-      - ../../reports:/workspace/reports:ro
+      - ${TREMOR_STORAGE_ROOT:-../..}/artifacts:/workspace/artifacts:ro   # dashboard is read-only
+      - ${TREMOR_STORAGE_ROOT:-../..}/reports:/workspace/reports:ro
       - ../../app:/workspace/app:ro
-      - ../../logs:/workspace/logs
+      - ${TREMOR_STORAGE_ROOT:-../..}/logs:/workspace/logs
 
   dev:
     <<: *common
@@ -59,6 +59,10 @@ services:
     profiles: ["dev"]
     volumes:
       - ../..:/workspace            # live source for tests and editing
+      - ${TREMOR_STORAGE_ROOT:-../..}/data:/workspace/data
+      - ${TREMOR_STORAGE_ROOT:-../..}/artifacts:/workspace/artifacts
+      - ${TREMOR_STORAGE_ROOT:-../..}/reports:/workspace/reports
+      - ${TREMOR_STORAGE_ROOT:-../..}/logs:/workspace/logs
       - hf-cache:/home/tremor/.cache
     environment:
       TREMOR_LOG_FORMAT: console

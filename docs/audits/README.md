@@ -39,3 +39,6 @@ File name: `YYYY-MM-DD-<topic>.md`, from [`0000-audit-template.md`](0000-audit-t
 | 2026-12-01 | [Step 6B universe and PDFs](2026-12-01-step-6b-universe-pdfs.md) | A/B category scope, all-status survivorship, PDF/text quality, and label-window safeguards |
 - [Step 8B canary diagnosis and measured plan, 2026-12-02](2026-12-02-step-8b-canary-diagnosis.md)
 - [Step 8C historical checkpoint integrity and recovery, 2026-12-03](2026-12-03-step-8c-backfill-recovery.md)
+- [Windows storage migration, 2026-12-09](2026-12-09-windows-storage-migration.md)
+- [Project progress across the collector and research worktrees, 2026-12-15](2026-12-15-project-progress.md)
+- [Existing-data release and research location, 2026-12-16](2026-12-16-research-release.md)

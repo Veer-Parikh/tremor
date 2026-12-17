@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| Status | In progress |
+| Status | Stage 5 complete. Stage 2 and final quality checks open. |
 | Effort | Week 1, about 3 days |
 | Requirements | F1, F2, F3, F4, N3, N4, N7 |
 | Depends on | Phase 0 exit criteria |
@@ -27,9 +27,11 @@ The raw zone holds announcements, PDFs, prices (raw + adjusted) and a point-in-t
 - [x] Implement the Step 8 resumable runner, isolated canary, status, and stop rules
 - [x] Review the first canary and implement the Step 8B fixes
 - [x] Review the historical stop and implement Step 8C stage-local recovery
-- [ ] Confirm the historical checkpoint resumes cleanly with the new recovery rules
+- [x] Confirm the historical checkpoint resumes cleanly with the new recovery rules
+- [x] Move the historical checkpoint to D and verify the original resume signature
 - [x] Price collector for stocks + configured benchmarks, raw and adjusted (`ingest/prices.py`)
 - [x] Dated BSE company master, Yahoo ticker map and observed corporate actions (`ingest/master.py`)
+- [x] Complete the historical Stage 5 tier 1a attachment run (2026-12-15)
 - [ ] Shared HTTP session: delay, retries (tenacity), identifiable User-Agent, on-disk cache
 - [x] Wire into `pipeline/data.py`
 - [ ] Run the whole chain on **one month** of data first, then scale

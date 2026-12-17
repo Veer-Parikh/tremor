@@ -122,17 +122,6 @@ def _atomic_parquet(frame: pd.DataFrame, destination: Path) -> None:
         temporary_path.unlink(missing_ok=True)
 
 
-def _append_manifest(cfg: TremorConfig, rows: list[dict[str, Any]]) -> pd.DataFrame:
-    if not rows:
-        return _read_parquet(_manifest_path(cfg), MANIFEST_COLUMNS)
-    path = _manifest_path(cfg)
-    previous = _read_parquet(path, MANIFEST_COLUMNS)
-    current = pd.DataFrame.from_records(rows, columns=MANIFEST_COLUMNS)
-    combined = pd.concat([previous, current], ignore_index=True)
-    _atomic_parquet(combined[MANIFEST_COLUMNS], path)
-    return combined
-
-
 def _strip_boilerplate(text: str) -> str:
     """Drop the exchange address and salutation before an observed Sub/Subject line."""
     lines = text.splitlines()
@@ -186,13 +175,17 @@ def _read_text_table(cfg: TremorConfig) -> pd.DataFrame:
     if not path.exists():
         return pd.DataFrame(columns=TEXT_COLUMNS)
     frame = pd.read_parquet(path)
-    upgraded = _enrich_text_frame(frame, cfg)
-    schema_changed = list(frame.columns) != TEXT_COLUMNS
-    quality_changed = not schema_changed and any(
-        not frame[column].reset_index(drop=True).equals(upgraded[column].reset_index(drop=True))
-        for column in ("cid_ratio", "n_alpha_chars", "readable", "body_text")
-    )
-    if schema_changed or quality_changed:
+    if (
+        set(TEXT_COLUMNS).issubset(frame.columns)
+        and not frame[["cid_ratio", "n_alpha_chars", "body_text"]].isna().any().any()
+    ):
+        upgraded = frame[TEXT_COLUMNS].assign(
+            readable=frame["cid_ratio"].le(cfg.pdf.cid_ratio_threshold)
+            & frame["n_alpha_chars"].ge(cfg.pdf.min_alpha_chars)
+        )
+    else:
+        upgraded = _enrich_text_frame(frame, cfg)
+    if not frame.equals(upgraded):
         _atomic_parquet(upgraded, path)
     return upgraded
 
@@ -204,15 +197,89 @@ def _enrich_text_frame(frame: pd.DataFrame, cfg: TremorConfig) -> pd.DataFrame:
     return pd.DataFrame.from_records(records, columns=TEXT_COLUMNS)
 
 
-def _upsert_text(cfg: TremorConfig, row: dict[str, Any]) -> pd.DataFrame:
-    path = _text_path(cfg)
-    previous = _enrich_text_frame(_read_parquet(path, TEXT_COLUMNS), cfg)
-    completed = _complete_text_record(row, cfg)
-    current = pd.DataFrame.from_records([completed], columns=TEXT_COLUMNS)
-    combined = pd.concat([previous.loc[previous["ann_id"] != row["ann_id"]], current])
-    combined = combined.drop_duplicates("ann_id", keep="last").reset_index(drop=True)
-    _atomic_parquet(combined[TEXT_COLUMNS], path)
-    return combined
+class _PDFCheckpoint:
+    """Index existing artifacts once and write bounded batches before deleting temporary PDFs."""
+
+    def __init__(self, cfg: TremorConfig) -> None:
+        self.cfg = cfg
+        self.attempts: list[dict[str, Any]] = _read_parquet(
+            _manifest_path(cfg), MANIFEST_COLUMNS
+        ).to_dict("records")
+        self.text: dict[str, dict[str, Any]] = {
+            str(row["ann_id"]): row for row in _read_text_table(cfg).to_dict("records")
+        }
+        self.latest: dict[str, dict[str, Any]] = {}
+        self.usable: dict[str, str] = {}
+        self.digests: dict[str, dict[str, dict[str, Any]]] = {}
+        self.no_attachment: set[str] = set()
+        self.pending_attempts = 0
+        self.pending_text = 0
+        self.cleanup: set[Path] = set()
+        self.retained: set[Path] = set()
+        for row in self.attempts:
+            self._index_attempt(row)
+
+    def _index_attempt(self, row: dict[str, Any]) -> None:
+        ann_id = str(row["ann_id"])
+        self.latest[ann_id] = row
+        if row["status"] == "no_attachment":
+            self.no_attachment.add(ann_id)
+        if pd.notna(row["sha256"]):
+            digest = str(row["sha256"])
+            self.digests.setdefault(ann_id, {})[digest] = row
+            if row["status"] in {"ok", "corrupt"}:
+                self.usable[ann_id] = digest
+
+    def add_attempts(self, rows: list[dict[str, Any]]) -> None:
+        self.attempts.extend(rows)
+        self.pending_attempts += len(rows)
+        for row in rows:
+            self._index_attempt(row)
+
+    def mark_corrupt(self, ann_id: str, digest: str) -> None:
+        row = self.digests.get(ann_id, {}).get(digest)
+        if row is not None and row["status"] != "corrupt":
+            row["status"] = "corrupt"
+            self.pending_attempts += 1
+
+    def remove_text(self, ann_id: str) -> None:
+        if self.text.pop(ann_id, None) is not None:
+            self.pending_text += 1
+
+    def add_text(self, row: dict[str, Any]) -> None:
+        ann_id = str(row["ann_id"])
+        self.text.pop(ann_id, None)
+        self.text[ann_id] = _complete_text_record(row, self.cfg)
+        self.pending_text += 1
+
+    def retain_or_release(self, path: Path, *, retain: bool) -> None:
+        if retain:
+            self.retained.add(path)
+            self.cleanup.discard(path)
+        elif path not in self.retained:
+            self.cleanup.add(path)
+
+    def manifest_frame(self) -> pd.DataFrame:
+        return pd.DataFrame.from_records(self.attempts, columns=MANIFEST_COLUMNS)
+
+    def text_frame(self) -> pd.DataFrame:
+        return pd.DataFrame.from_records(list(self.text.values()), columns=TEXT_COLUMNS)
+
+    def flush_if_full(self) -> None:
+        if max(self.pending_attempts, self.pending_text) >= self.cfg.data.batch_size:
+            self.flush()
+
+    def flush(self) -> None:
+        if self.pending_attempts:
+            _atomic_parquet(self.manifest_frame(), _manifest_path(self.cfg))
+            self.pending_attempts = 0
+        if self.pending_text:
+            _atomic_parquet(self.text_frame(), _text_path(self.cfg))
+            self.pending_text = 0
+        while self.cleanup:
+            path = next(iter(self.cleanup))
+            path.unlink(missing_ok=True)
+            self.cleanup.remove(path)
 
 
 def _aware_now() -> datetime:
@@ -638,26 +705,105 @@ def _retained_sample_ids(frame: pd.DataFrame, cfg: TremorConfig) -> set[str]:
     return set(rng.sample(candidates, min(cfg.pdf.keep_sample_n, len(candidates))))
 
 
-def _remove_cached_raw_pdf(
+def _collect_pdf_row(
     cfg: TremorConfig,
     row: Mapping[str, Any],
-    manifest: pd.DataFrame,
+    checkpoint: _PDFCheckpoint,
+    sample_ids: set[str],
+    http_get: PDFGetter,
+    run_day: date,
 ) -> None:
+    ann_id = str(row["ann_id"])
     attachment = row.get("attachment_name")
+    url_value = row.get("pdf_url")
     if attachment is None or pd.isna(attachment) or not str(attachment).strip():
+        if ann_id not in checkpoint.no_attachment:
+            checkpoint.add_attempts(
+                [
+                    _manifest_row(
+                        ann_id,
+                        None,
+                        http_status=None,
+                        content_type=None,
+                        byte_count=0,
+                        digest=None,
+                        status="no_attachment",
+                    )
+                ]
+            )
         return
-    destination = _raw_path(
-        cfg,
-        _safe_attachment_name(attachment),
-        _publication_day(row["dissemination_time_ist"]),
+    if url_value is None or pd.isna(url_value) or not str(url_value).strip():
+        raise ValueError(f"Announcement {ann_id} has an attachment but no observed pdf_url")
+
+    parsed_url = urlparse(str(url_value))
+    if parsed_url.hostname not in {"bseindia.com", "www.bseindia.com"}:
+        raise ValueError(f"Unexpected attachment URL host for announcement {ann_id}")
+    if "/xml-data/corpfiling/AttachLive/" not in parsed_url.path:
+        raise ValueError(f"Unexpected attachment URL path for announcement {ann_id}")
+
+    publication_day = _publication_day(row["dissemination_time_ist"])
+    destination = _raw_path(cfg, _safe_attachment_name(attachment), publication_day)
+    known_digest = checkpoint.usable.get(ann_id)
+    saved_text = checkpoint.text.get(ann_id, {})
+    retain_pdf = cfg.pdf.keep_pdfs or ann_id in sample_ids
+    cached_pdf = _find_raw_pdf(destination, known_digest) if known_digest is not None else None
+    if known_digest is not None and str(saved_text.get("sha256")) == known_digest:
+        if cached_pdf is not None:
+            if saved_text["status"] == "ok" or retain_pdf:
+                checkpoint.retain_or_release(cached_pdf, retain=retain_pdf)
+            return
+        if not retain_pdf:
+            return
+
+    pdf_path = cached_pdf
+    digest = known_digest if pdf_path is not None else None
+    if known_digest is None and destination.is_file():
+        local_bytes = destination.read_bytes()
+        if local_bytes.startswith(b"%PDF-"):
+            digest = hashlib.sha256(local_bytes).hexdigest()
+            pdf_path = destination
+            checkpoint.add_attempts(
+                [
+                    _manifest_row(
+                        ann_id,
+                        str(url_value),
+                        http_status=None,
+                        content_type="application/pdf",
+                        byte_count=len(local_bytes),
+                        digest=digest,
+                        status="ok",
+                        fetched_at=datetime.fromtimestamp(destination.stat().st_mtime, tz=_IST),
+                    )
+                ]
+            )
+    if pdf_path is None:
+        pdf_path, digest, attempts = _download_pdf(
+            cfg,
+            ann_id,
+            str(url_value),
+            destination,
+            http_get,
+            archive_first=(run_day - publication_day).days > cfg.pdf.archive_first_older_than_days,
+        )
+        checkpoint.add_attempts(attempts)
+
+    if pdf_path is None or digest is None:
+        extraction = {
+            "text": "",
+            "n_pages": 0,
+            "n_chars": 0,
+            "parser": None,
+            "status": checkpoint.latest.get(ann_id, {}).get("status", "http_error"),
+        }
+    else:
+        extraction = _extract_text(pdf_path, cfg)
+        if extraction["status"] == "corrupt":
+            checkpoint.mark_corrupt(ann_id, digest)
+        if extraction["status"] == "ok" or retain_pdf:
+            checkpoint.retain_or_release(pdf_path, retain=retain_pdf)
+    checkpoint.add_text(
+        {"ann_id": ann_id, **extraction, "sha256": digest, "extracted_at": _aware_now()}
     )
-    saved = manifest.loc[
-        (manifest["ann_id"].astype(str) == str(row["ann_id"])) & manifest["sha256"].notna()
-    ]
-    for digest in saved["sha256"].astype(str):
-        cached = _find_raw_pdf(destination, digest)
-        if cached is not None:
-            cached.unlink(missing_ok=True)
 
 
 def collect_announcement_pdfs(
@@ -684,26 +830,19 @@ def collect_announcement_pdfs(
     if end is not None:
         eligible = eligible.loc[dissemination <= end].copy()
     sample_ids = _retained_sample_ids(all_eligible, cfg)
-    manifest_path = _manifest_path(cfg)
-    manifest = _read_parquet(manifest_path, MANIFEST_COLUMNS)
-    text_path = _text_path(cfg)
-    text_table = _read_text_table(cfg)
+    checkpoint = _PDFCheckpoint(cfg)
     http_get = getter or _requests_get
     run_day = _aware_now().date()
 
     classified = [(row, pdf_tier(row, cfg)) for row in eligible.to_dict("records")]
     excluded_rows = [row for row, row_tier in classified if row_tier is None]
-    if excluded_rows:
-        excluded_ids = {str(row["ann_id"]) for row in excluded_rows}
-        text_table = text_table.loc[~text_table["ann_id"].astype(str).isin(excluded_ids)].copy()
-        _atomic_parquet(text_table[TEXT_COLUMNS], text_path)
+    try:
         for row in excluded_rows:
+            check_cancelled()
             ann_id = str(row["ann_id"])
-            latest = manifest.loc[manifest["ann_id"].astype(str) == ann_id]
-            latest_status = str(latest.iloc[-1]["status"]) if not latest.empty else None
-            if latest_status != "skipped_by_scope":
-                manifest = _append_manifest(
-                    cfg,
+            checkpoint.remove_text(ann_id)
+            if checkpoint.latest.get(ann_id, {}).get("status") != "skipped_by_scope":
+                checkpoint.add_attempts(
                     [
                         _manifest_row(
                             ann_id,
@@ -714,152 +853,35 @@ def collect_announcement_pdfs(
                             digest=None,
                             status="skipped_by_scope",
                         )
-                    ],
+                    ]
                 )
-            if not cfg.pdf.keep_pdfs:
-                _remove_cached_raw_pdf(cfg, row, manifest)
-
-    in_scope_rows = [
-        row
-        for row, row_tier in classified
-        if row_tier is not None and (tier == "all" or tier == row_tier)
-    ]
-    for row in in_scope_rows:
-        check_cancelled()
-        ann_id = str(row["ann_id"])
-        attachment = row.get("attachment_name")
-        url_value = row.get("pdf_url")
-        existing_text = text_table.loc[text_table["ann_id"].astype(str) == ann_id]
-        if attachment is None or pd.isna(attachment) or not str(attachment).strip():
-            no_attachment = manifest.loc[
-                (manifest["ann_id"].astype(str) == ann_id) & manifest["status"].eq("no_attachment")
-            ]
-            if no_attachment.empty:
-                manifest = _append_manifest(
+            attachment = row.get("attachment_name")
+            digests = checkpoint.digests.get(ann_id, {})
+            if (
+                not cfg.pdf.keep_pdfs
+                and digests
+                and pd.notna(attachment)
+                and str(attachment).strip()
+            ):
+                destination = _raw_path(
                     cfg,
-                    [
-                        _manifest_row(
-                            ann_id,
-                            None,
-                            http_status=None,
-                            content_type=None,
-                            byte_count=0,
-                            digest=None,
-                            status="no_attachment",
-                        )
-                    ],
+                    _safe_attachment_name(attachment),
+                    _publication_day(row["dissemination_time_ist"]),
                 )
-            continue
-        if url_value is None or pd.isna(url_value) or not str(url_value).strip():
-            raise ValueError(f"Announcement {ann_id} has an attachment but no observed pdf_url")
+                for digest in digests:
+                    if cached := _find_raw_pdf(destination, digest):
+                        checkpoint.retain_or_release(cached, retain=False)
+            checkpoint.flush_if_full()
+        for row, row_tier in classified:
+            if row_tier is not None and (tier == "all" or tier == row_tier):
+                check_cancelled()
+                _collect_pdf_row(cfg, row, checkpoint, sample_ids, http_get, run_day)
+                checkpoint.flush_if_full()
+    finally:
+        checkpoint.flush()
 
-        parsed_url = urlparse(str(url_value))
-        if parsed_url.hostname not in {"bseindia.com", "www.bseindia.com"}:
-            raise ValueError(f"Unexpected attachment URL host for announcement {ann_id}")
-        if "/xml-data/corpfiling/AttachLive/" not in parsed_url.path:
-            raise ValueError(f"Unexpected attachment URL path for announcement {ann_id}")
-
-        attachment_name = _safe_attachment_name(attachment)
-        publication_day = _publication_day(row["dissemination_time_ist"])
-        destination = _raw_path(cfg, attachment_name, publication_day)
-        successful_records = manifest.loc[
-            (manifest["ann_id"].astype(str) == ann_id)
-            & manifest["sha256"].notna()
-            & manifest["status"].isin(["ok", "corrupt"])
-        ]
-        known_digest = (
-            str(successful_records.iloc[-1]["sha256"])
-            if not successful_records.empty and pd.notna(successful_records.iloc[-1]["sha256"])
-            else None
-        )
-        retain_pdf = cfg.pdf.keep_pdfs or ann_id in sample_ids
-        if not existing_text.empty and known_digest is not None:
-            saved_text = existing_text.iloc[-1]
-            if str(saved_text["sha256"]) == known_digest:
-                cached_pdf = _find_raw_pdf(destination, known_digest)
-                if cached_pdf is not None:
-                    if saved_text["status"] == "ok" and not retain_pdf:
-                        cached_pdf.unlink(missing_ok=True)
-                    continue
-                if not retain_pdf:
-                    continue
-
-        digest: str | None = None
-        pdf_path: Path | None = None
-        if known_digest is not None:
-            pdf_path = _find_raw_pdf(destination, known_digest)
-            if pdf_path is not None:
-                digest = known_digest
-        elif destination.is_file():
-            local_bytes = destination.read_bytes()
-            if local_bytes.startswith(b"%PDF-"):
-                digest = hashlib.sha256(local_bytes).hexdigest()
-                pdf_path = destination
-                manifest = _append_manifest(
-                    cfg,
-                    [
-                        _manifest_row(
-                            ann_id,
-                            str(url_value),
-                            http_status=None,
-                            content_type="application/pdf",
-                            byte_count=len(local_bytes),
-                            digest=digest,
-                            status="ok",
-                            fetched_at=datetime.fromtimestamp(destination.stat().st_mtime, tz=_IST),
-                        )
-                    ],
-                )
-        if pdf_path is None:
-            pdf_path, digest, attempts = _download_pdf(
-                cfg,
-                ann_id,
-                str(url_value),
-                destination,
-                http_get,
-                archive_first=(run_day - publication_day).days
-                > cfg.pdf.archive_first_older_than_days,
-            )
-            manifest = _append_manifest(cfg, attempts)
-
-        if pdf_path is None or digest is None:
-            last_attempt = manifest.loc[manifest["ann_id"].astype(str) == ann_id]
-            status = (
-                str(last_attempt.iloc[-1]["status"]) if not last_attempt.empty else "http_error"
-            )
-            text_record = {
-                "ann_id": ann_id,
-                "text": "",
-                "n_pages": 0,
-                "n_chars": 0,
-                "parser": None,
-                "status": status,
-                "sha256": None,
-                "extracted_at": _aware_now(),
-            }
-            text_table = _upsert_text(cfg, text_record)
-            continue
-
-        extraction = _extract_text(pdf_path, cfg)
-        if extraction["status"] == "corrupt":
-            matching = manifest.index[
-                (manifest["ann_id"].astype(str) == ann_id) & manifest["sha256"].eq(digest)
-            ]
-            if len(matching):
-                manifest.loc[matching[-1], "status"] = "corrupt"
-                _atomic_parquet(manifest[MANIFEST_COLUMNS], manifest_path)
-        text_record = {
-            "ann_id": ann_id,
-            **extraction,
-            "sha256": digest,
-            "extracted_at": _aware_now(),
-        }
-        text_table = _upsert_text(cfg, text_record)
-        if extraction["status"] == "ok" and not retain_pdf:
-            pdf_path.unlink(missing_ok=True)
-
-    manifest = _read_parquet(manifest_path, MANIFEST_COLUMNS)
-    text_table = _read_parquet(text_path, TEXT_COLUMNS)
+    manifest = checkpoint.manifest_frame()
+    text_table = checkpoint.text_frame()
     log.info(
         "BSE announcement PDF run completed",
         extra={

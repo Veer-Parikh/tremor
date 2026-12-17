@@ -178,24 +178,45 @@ def fundamentals_coverage(cfg: TremorConfig, companies: pd.DataFrame | None = No
     ]
 
 
-def filing_dates(row: Mapping[str, Any], grace_days: int) -> tuple[date, datetime, str]:
-    quarter = datetime.strptime(row["date"], "%d-%b-%Y").date()
+def _filing_publication(row: Mapping[str, Any]) -> datetime | None:
     timestamps = [
         pd.to_datetime(str(row[key]).strip(), dayfirst=True).to_pydatetime()
         for key in ("submissionDate", "broadcastDate", "revisionDate")
         if row.get(key) and str(row[key]).strip() != "-"
     ]
-    if timestamps:
-        known = max(
+    return max(
+        (
             stamp.replace(tzinfo=IST) if stamp.tzinfo is None else stamp.astimezone(IST)
             for stamp in timestamps
-        )
+        ),
+        default=None,
+    )
+
+
+def filing_dates(row: Mapping[str, Any], grace_days: int) -> tuple[date, datetime, str]:
+    value = row.get("date")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("NSE index has no reporting date")
+    quarter = datetime.strptime(value.strip(), "%d-%b-%Y").date()
+    known = _filing_publication(row)
+    if known is not None:
         return quarter, known, "filing_timestamp"
     return (
         quarter,
         datetime.combine(quarter + timedelta(days=grace_days), datetime.min.time(), tzinfo=IST),
         "quarter_end_plus_21d",
     )
+
+
+def _reported_xbrl_date(payload: bytes) -> date:
+    dates = {
+        date.fromisoformat(node.text.strip())
+        for node in ElementTree.fromstring(payload).iter()
+        if node.tag.rsplit("}", 1)[-1] == "DateOfReport" and node.text and node.text.strip()
+    }
+    if len(dates) != 1:
+        raise ValueError("XBRL must contain one unambiguous DateOfReport")
+    return next(iter(dates))
 
 
 def parse_share_total(payload: bytes) -> int:
@@ -342,15 +363,40 @@ def collect_shares(
                 raise ValueError("Expected an NSE filing index list")
             for row in listings:
                 check_cancelled()
-                quarter, known, known_source = filing_dates(row, cfg.fundamentals.filing_grace_days)
-                if not cfg.fundamentals.shares_start_date <= quarter <= snapshot:
-                    continue
                 url = str(row.get("xbrl") or "")
                 parsed = urlparse(url)
-                if parsed.scheme != "https" or parsed.hostname not in ARCHIVE_HOSTS:
-                    reasons[quarter] = (url, "NSE index has no usable XBRL URL")
+                supported_url = (
+                    parsed.scheme == "https"
+                    and parsed.hostname in ARCHIVE_HOSTS
+                    and parsed.path.lower().endswith(".xml")
+                )
+                quarter: date | None = None
+                if not row.get("date") and not supported_url:
+                    log.warning(
+                        "Undated NSE index row without a usable filing",
+                        extra={"ctx": {"code": code, "record_id": row.get("recordId")}},
+                    )
                     continue
-                if not parsed.path.lower().endswith(".xml"):
+                try:
+                    if row.get("date"):
+                        quarter, known, known_source = filing_dates(
+                            row, cfg.fundamentals.filing_grace_days
+                        )
+                    else:
+                        publication = _filing_publication(row)
+                        if publication is None:
+                            raise ValueError("Undated NSE filing has no publication time")
+                        known, known_source = publication, "filing_timestamp"
+                except ValueError as exc:
+                    failures[code] = f"Invalid NSE filing dates: {exc}"
+                    continue
+                if (
+                    quarter is not None
+                    and not cfg.fundamentals.shares_start_date <= quarter <= snapshot
+                ):
+                    continue
+                if not supported_url:
+                    assert quarter is not None
                     reasons[quarter] = (url, "NSE index has no usable XBRL URL")
                     continue
                 key = filing_cache_key(url, known)
@@ -365,13 +411,33 @@ def collect_shares(
                     if terminal in (404, 410):
                         raise requests.HTTPError(response=_terminal_response(terminal))
                     payload = cache.get(url, filing_path)
+                    if quarter is None:
+                        quarter = _reported_xbrl_date(payload)
+                        if not cfg.fundamentals.shares_start_date <= quarter <= snapshot:
+                            continue
+                        log.info(
+                            "Recovered NSE reporting date from XBRL",
+                            extra={
+                                "ctx": {
+                                    "code": code,
+                                    "record_id": row.get("recordId"),
+                                    "quarter_end": str(quarter),
+                                }
+                            },
+                        )
                     count = parse_share_total(payload)
                 except requests.RequestException as exc:
                     status = exc.response.status_code if exc.response is not None else None
                     if status in (404, 410):
                         if not tombstone.exists():
                             write_state(tombstone, {"status": status, "url": url})
-                        reasons[quarter] = (url, f"HTTP {status}")
+                        if quarter is not None:
+                            reasons[quarter] = (url, f"HTTP {status}")
+                        else:
+                            log.warning(
+                                "NSE archive unavailable for an undated filing",
+                                extra={"ctx": {"code": code, "url": url, "status": status}},
+                            )
                         continue
                     failures[code] = f"{type(exc).__name__}: {exc}"
                     continue
@@ -380,7 +446,10 @@ def collect_shares(
                         "Unsupported NSE share filing",
                         extra={"ctx": {"code": code, "date": str(quarter), "reason": str(exc)}},
                     )
-                    reasons[quarter] = (url, f"Unsupported XBRL: {exc}")
+                    if quarter is None:
+                        failures[code] = f"Unable to verify NSE reporting date: {exc}"
+                    else:
+                        reasons[quarter] = (url, f"Unsupported XBRL: {exc}")
                     continue
                 fetched = datetime.fromisoformat(
                     json.loads(filing_path.read_text(encoding="utf-8"))["fetched_at"]

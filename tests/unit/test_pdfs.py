@@ -11,9 +11,11 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pymupdf
+import pytest
 from PIL import Image
 
 from tremor.core.config import TremorConfig
+from tremor.ingest import pdfs
 from tremor.ingest.pdfs import collect_announcement_pdfs
 
 
@@ -437,3 +439,77 @@ def test_text_quality_and_boilerplate_stripping(cfg: TremorConfig) -> None:  # t
     assert not quality["readable"]
     assert "Company address" not in _strip_boilerplate(text)
     assert quality["n_alpha_chars"] == sum(character.isalpha() for character in text)
+
+
+def test_checkpoint_batches_writes_and_flushes_on_interruption(cfg, monkeypatch) -> None:
+    cfg = _cfg(cfg, keep_pdfs=False)
+    cfg = cfg.model_copy(update={"data": cfg.data.model_copy(update={"batch_size": 2})})
+    announcements = pd.DataFrame([_announcement("100", str(i), f"{i}.pdf") for i in range(4)])
+    monkeypatch.setattr(pdfs, "build_in_universe_announcements", lambda *_a, **_k: announcements)
+    body = _pdf("A checkpointed exchange filing")
+    writes = []
+    quality_checks = []
+    write = pdfs._atomic_parquet
+    quality = pdfs._text_quality
+
+    def record_write(frame, path):
+        if path.name == "part.parquet":
+            writes.append(len(frame))
+        write(frame, path)
+
+    def record_quality(text, config):
+        quality_checks.append(text)
+        return quality(text, config)
+
+    def stop_at_fourth(url, **_):
+        if url.endswith("/3.pdf"):
+            raise RuntimeError("interrupted")
+        return FixtureResponse(body)
+
+    monkeypatch.setattr(pdfs, "_atomic_parquet", record_write)
+    monkeypatch.setattr(pdfs, "_text_quality", record_quality)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        collect_announcement_pdfs(cfg, announcements, getter=stop_at_fourth)
+    assert writes == [2, 3]
+    assert len(quality_checks) == 3
+
+    requests = []
+
+    def resume(url, **_):
+        requests.append(url.rsplit("/", 1)[-1])
+        return FixtureResponse(body)
+
+    result = collect_announcement_pdfs(cfg, announcements, getter=resume)
+    assert requests == ["3.pdf"]
+    assert len(quality_checks) == 4
+    assert result.extracted_text["ann_id"].tolist() == ["0", "1", "2", "3"]
+    assert len(result.manifest) == 4
+
+
+def test_failed_text_checkpoint_keeps_pdf_for_resume(cfg, monkeypatch) -> None:
+    cfg = _cfg(cfg, keep_pdfs=False)
+    announcements = pd.DataFrame([_announcement("100", "sample", "sample.pdf")])
+    monkeypatch.setattr(pdfs, "build_in_universe_announcements", lambda *_a, **_k: announcements)
+    raw_pdf = cfg.paths.data_raw / "pdfs" / "2026" / "11" / "sample.pdf"
+    write = pdfs._atomic_parquet
+
+    def fail_text(frame, path):
+        if path.name == "part.parquet":
+            raise OSError("simulated storage error")
+        write(frame, path)
+
+    monkeypatch.setattr(pdfs, "_atomic_parquet", fail_text)
+    with pytest.raises(OSError, match="simulated storage error"):
+        collect_announcement_pdfs(
+            cfg, announcements, getter=lambda *_a, **_k: FixtureResponse(_pdf("Recoverable PDF"))
+        )
+    assert raw_pdf.exists()
+    monkeypatch.setattr(pdfs, "_atomic_parquet", write)
+
+    def fail_http(*_args, **_kwargs):
+        raise AssertionError("resume should use the raw PDF")
+
+    result = collect_announcement_pdfs(cfg, announcements, getter=fail_http)
+    assert result.extracted_text["status"].tolist() == ["ok"]
+    assert len(result.manifest) == 1
+    assert not raw_pdf.exists()

@@ -3,13 +3,13 @@ project:
   seed: 42
 paths:
   data_raw: data/raw
-  data_interim: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\interim
-  data_processed: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\processed
-  bse_downloads: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\bse_downloads
-  announcement_state: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\announcements.json
-  artifacts: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\artifacts
+  data_interim: D:/TremorStorage/week-checkpoint/interim
+  data_processed: D:/TremorStorage/week-checkpoint/processed
+  bse_downloads: D:/TremorStorage/week-checkpoint/bse_downloads
+  announcement_state: D:/TremorStorage/week-checkpoint/announcements.json
+  artifacts: D:/TremorStorage/week-checkpoint/artifacts
   reports: reports
-  logs: C:\Users\MCX\.copilot\session-state\25b09533-5f5b-4935-a7f6-e040abfa4144\files\step5-checkpoint\logs
+  logs: D:/TremorStorage/week-checkpoint/logs
 data:
   exchanges: [BSE]
   start_date: '2026-11-24'

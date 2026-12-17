@@ -1,7 +1,7 @@
 # Historical backfill runbook
 
 Run commands from the Tremor repository root in PowerShell with the project's Python
-environment active. The historical run is at a saved checkpoint from 2026-12-02.
+environment active. The historical run reached its saved stop on 2026-12-06.
 The Step 8C runner changes were verified offline. See the checkpoint audit before resuming.
 
 ## Inspect and run the canary
@@ -58,6 +58,40 @@ After stage 3 completes, stage 5 can overlap stages 2 and 4. Run stage 6 after s
 python -m tremor.cli backfill run --stage 5
 python -m tremor.cli backfill run --stage 6
 ```
+
+## Resume the December 6 historical checkpoint
+
+Use the original checkout, Python environment, and configuration. With the
+PDF persistence and NSE reporting-date fixes installed, the combined runner
+skips completed stages and lets NSE shares and BSE PDFs overlap.
+
+```powershell
+python -m tremor.cli backfill status
+python -m tremor.cli backfill run --stage all
+```
+
+Add `--max-hours` when you want a bounded session that saves a checkpoint at
+the limit. The configured request spacing still applies. The PDF tables now
+update in batches and on cooperative exit. Temporary PDFs remain available
+until the text write succeeds. The NSE repair uses the XBRL's `DateOfReport`
+only when the index date is absent and the publication timestamp is known.
+
+## Resume after the December 9 storage move
+
+In VS Code PowerShell, use the original collector checkout. Its usual data and
+checkpoint paths now resolve to `D:/TremorStorage/collector`. The checkout's
+`.venv` points to the collector runtime on D.
+
+```powershell
+Set-Location C:\Users\MCX\Projects\ML\Tremor
+.\.venv\Scripts\python.exe -m tremor.cli backfill status
+.\.venv\Scripts\python.exe -m tremor.cli backfill run --stage all
+```
+
+Use the default `config/config.yaml` for the existing historical checkpoint.
+The status output may still show an old Stage 6 heartbeat from the disk-full
+interruption. The runner skips completed stages and schedules the remaining
+checks using the original checkpoint. See the [migration audit](audits/2026-12-09-windows-storage-migration.md).
 
 ## Request and raw disk budgets
 

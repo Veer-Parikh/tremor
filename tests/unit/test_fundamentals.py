@@ -291,3 +291,46 @@ def test_shares_resume_requests_only_uncached_filing(
         cache.session.close()
     assert calls == [base + "pending.xml"]
     assert saved["shares"].tolist() == [100, 100]
+
+
+def test_missing_index_date_uses_xbrl_report_date_and_publication(cfg: TremorConfig) -> None:
+    listing = [
+        {
+            "date": None,
+            "broadcastDate": "08-APR-2024 06:14:03",
+            "recordId": "185937",
+            "xbrl": "https://nsearchives.nseindia.in/corporate/xbrl/example.xml",
+        }
+    ]
+    xml = """<xbrl>
+      <DateOfReport contextRef="ShareholdingPatternI">2024-03-31</DateOfReport>
+      <NumberOfShares contextRef="ShareholdingPatternI">100</NumberOfShares>
+      <NumberOfFullyPaidUpEquityShares contextRef="ShareholdingPatternI">100</NumberOfFullyPaidUpEquityShares>
+    </xbrl>"""
+    calls = []
+
+    class FixtureCache(NSECache):
+        def get(self, url: str, destination: Path) -> bytes:
+            calls.append(url)
+            body = xml if url.endswith(".xml") else json.dumps(listing)
+            write_raw_json(
+                destination,
+                {"body": body},
+                {"url": url},
+                fetched_at=datetime(2026, 12, 2, tzinfo=IST),
+            )
+            return body.encode("utf-8")
+
+    cache = FixtureCache(cfg)
+    try:
+        args = {"snapshot": date(2026, 12, 2), "cache": cache}
+        rows = collect_shares(cfg, [("524412", "TEST")], **args)
+        rerun = collect_shares(cfg, [("524412", "TEST")], **args)
+    finally:
+        cache.session.close()
+
+    assert rows["quarter_end"].tolist() == [date(2024, 3, 31)]
+    assert rows["known_on"].tolist() == [datetime(2024, 4, 8, 6, 14, 3, tzinfo=IST)]
+    assert rows["shares"].tolist() == [100]
+    assert len(calls) == 2
+    pd.testing.assert_frame_equal(rows, rerun)

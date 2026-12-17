@@ -39,3 +39,4 @@ Unresolved questions live in [`open-decisions.md`](open-decisions.md) until they
 | [0021](0021-backfill-runner-coordination.md) | Coordinate historical stages by host and checkpoint | Accepted | 2026-12-02 |
 | [0022](0022-backfill-item-resolution.md) | Require backfill items to resolve before marking a stage complete | Accepted | 2026-12-02 |
 | [0023](0023-stage-local-backfill-recovery.md) | Recover backfill stages independently | Accepted | 2026-12-03 |
+| [0035](0035-windows-storage-location.md) | Relocate local Windows storage and preserve checkpoint identity | Accepted | 2026-12-09 |

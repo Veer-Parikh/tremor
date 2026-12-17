@@ -1,12 +1,21 @@
 # Current state
 
-_Last updated: 2026-12-03 10:08 IST by Codex_
+_Last updated: 2026-12-16 12:46 IST by Codex_
+
+## Research release
+
+The December 16 [release summary](../docs/audits/2026-12-16-research-release.md)
+identifies the verified research checkout, dashboard and source package.
+The owner excluded collection from this release. The remaining steps below
+belong to the collector, which stays separate.
 
 ## Phase
 
-**Phase 1 — Data gathering: in progress.** Historical backfill is stopped at a saved
-checkpoint. Step 8C adds stage-local recovery and validates saved announcement days.
-A supervised historical resume, manual exchange check, and full-range exit criteria remain open.
+**Phase 1 — Data gathering: PDF target complete on D.** Stages 1, 3 and 4
+are complete. Stage 2 saved 41,954 share rows and 2,326 sector rows. The
+share checkpoint has zero unresolved companies, and `MAHSCOOTER` is the only
+missing sector lookup. Stage 5 completed at 13:52 IST on December 15 with 59,485 successful extractions from 59,944 tier 1a attachments. Stage 2 still reports failure and Stage 6 remains partial. See the [cross-worktree progress report](../docs/audits/2026-12-15-project-progress.md) for the historical research release and remaining checks. The normal checkout's `.venv` points to the verified Python 3.11.18 runtime on D.
+See the [December 9 migration audit](../docs/audits/2026-12-09-windows-storage-migration.md).
 Plan: [`docs/plans/phases/phase-1-data-gathering.md`](../docs/plans/phases/phase-1-data-gathering.md)
 
 ## Done
@@ -107,14 +116,12 @@ Plan: [`docs/plans/phases/phase-1-data-gathering.md`](../docs/plans/phases/phase
 
 1. Hand-check 20 announcements against BSE and record the audit.
 2. Run the required one-month chain, then complete Phase 1 exit criteria.
-3. Resume pending Phase 0 host setup: Docker checks and Python 3.11 environment.
+3. Resume pending Phase 0 host setup: Docker checks and pre-commit hook.
 4. Await the IndianAPI decision after an authenticated probe and price comparison can be run with
    `INDIANAPI_KEY` configured; do not change the default provider meanwhile.
 
-The historical run remains stopped for the operator to resume. Stages 1 and 4 are
-complete. Stage 2 has saved 6,084 successful requests. Stage 3 awaits pages 25–42
-for 2022-11-11, followed by the remaining dates. The [runbook](../docs/backfill_runbook.md)
-documents the commands and recovery.
+Resolve the remaining sector lookup and reconcile Stage 2 before final Stage 6 quality checks.
+See the [runbook](../docs/backfill_runbook.md).
 
 ## Blockers
 
@@ -123,15 +130,15 @@ documents the commands and recovery.
 - IndianAPI live validation is blocked until a valid key is provided in ignored `.env`; current
   provider assessment relies on official documentation, not observed historical responses.
 - BSE returned null `INDUSTRY` values in the observed master snapshot; no values are inferred.
-- Docker image checks and Python 3.11 venv setup remain pending on the host.
+- Full Docker checks and pre-commit hook installation remain pending on the host.
 - Full-master mapping found 2,626 securities without a validated price source; no prices have been
   downloaded for these securities.
 
 ## Open decisions
 
-D4 label threshold. D1 is decided in ADR-0019. D2, D3, D5 and D6 are decided in ADR-0013,
+D4 was settled at 5.5% in the research worktree under ADR-0029. D1 is decided in ADR-0019. D2, D3, D5 and D6 are decided in ADR-0013,
 ADR-0015, ADR-0007 and ADR-0014 respectively.
 
 ## Key numbers
 
-No model results yet. Phase 2 baseline metrics must be generated in `reports/results.csv`.
+Historical scores are in D:/TremorStorage/research/reports/results.csv. The frozen study excludes the newly extracted PDF bodies.
